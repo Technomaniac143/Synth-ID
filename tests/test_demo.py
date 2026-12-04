@@ -1,43 +1,62 @@
+import numpy as np
 import pytest
 import torch
 
 gr = pytest.importorskip("gradio")
 
 from demo import app  # noqa: E402
-from eval.data import SyntheticImages  # noqa: E402
+from eval.stubs import fake_protect  # noqa: E402
 from eval.transforms import to_pil  # noqa: E402
+from protect import ProtectConfig, protect  # noqa: E402
 
 
-@pytest.fixture(scope="module")
-def protected():
-    img = to_pil(SyntheticImages(1, 72)[0][:, :70, :] )  # 72x70 -> cropped to 72x64
-    return app.do_protect(img, 8, app.STUB, True)
+@pytest.fixture
+def fast_protect(monkeypatch):
+    """Random +-eps noise instead of the SD-VAE attack (no download, instant)."""
+    calls = []
+
+    def fake(x, eps, codec, callback=None, **kw):
+        calls.append((tuple(x.shape), kw))
+        if callback:
+            callback(1, 1)
+        return fake_protect(x, eps)
+
+    monkeypatch.setattr(app, "PROTECT", fake)
+    return calls
+
+
+def test_real_protect_is_wired_in():
+    assert app.PROTECT is protect
+
+
+def test_modes_are_valid_protect_configs():
+    for kw in app.MODES.values():
+        ProtectConfig(**kw).validate()
+    assert app.INVISIBLE in app.MODES and app.MAXIMUM in app.MODES
 
 
 def test_build_ui():
     assert isinstance(app.build_ui(), gr.Blocks)
 
 
-def test_protect_outputs(protected):
-    prot, delta, table, path, state = protected
-    assert prot.size == (72, 64) and delta.size == (72, 64)
-    assert state["x"].shape == (64, 72, 3) and state["xa"].dtype.name == "uint8"
-    assert int(abs(state["xa"].astype(int) - state["x"].astype(int)).max()) <= 8
-    assert path.endswith(".png") and "PSNR (dB)" in set(table["metric"])
+def test_full_resolution_output(fast_protect):
+    img = to_pil(torch.rand(3, 600, 1000))                       # bigger than the working size
+    out, path = app.protect_image(img, app.INVISIBLE)
+    assert out.size == (1000, 600) and path.endswith(".png")
+    assert fast_protect[0][0] == (1, 3, 304, 512)                 # optimised at the working size
+    kw = dict(app.MODES[app.INVISIBLE])
+    eps_255 = round(kw.pop("eps") * 255)
+    assert fast_protect[0][1] == kw
+    diff = np.abs(np.asarray(out, dtype=int) - np.asarray(img, dtype=int))
+    assert 0 < diff.max() <= eps_255                               # budget respected at full res
 
 
-def test_attack_and_survival(protected):
-    state = protected[-1]
-    a_orig, a_prot, table = app.do_attack(state, "jpeg_q75", False)
-    assert a_orig.size == a_prot.size == (72, 64) and len(table) == 3
-    assert app.do_survival(state, False) is not None
+def test_small_image_not_resized(fast_protect):
+    img = to_pil(torch.rand(3, 64, 48))
+    out, _ = app.protect_image(img, app.MAXIMUM)
+    assert out.size == (48, 64) and fast_protect[0][0] == (1, 3, 64, 48)
 
 
-def test_requires_state():
+def test_requires_image():
     with pytest.raises(gr.Error):
-        app.do_attack(None, "jpeg_q75", False)
-
-
-def test_prepare_crops_to_multiple_of_8():
-    t = app.prepare(to_pil(torch.rand(3, 700, 1030)))
-    assert t.shape[1] % 8 == 0 and t.shape[2] % 8 == 0 and max(t.shape[1:]) <= 512
+        app.protect_image(None)
