@@ -1,13 +1,11 @@
-"""Synth-ID Protect: upload a photo, video or voice clip, press Protect, get the protected file back.
+"""Synth-ID Protect: upload a photo, press Protect, get the protected photo back.
 
-    python demo/app.py [--port 7860] [--share]
+    python demo/app.py [--port 7860] [--share] [--preset fast|pipeline]
 
-Runs the whole pipeline (synthid.protect_file): content-based routing, perceptual mask, AI
-disruption (Person A's PGD with Person B's codec layer in the loop, when PyTorch is installed),
-error-corrected owner-ID watermark, codec-aware output at the original resolution, encrypted
-verification record. Photos come back in their own format; video keeps its resolution, frame
-rate and rotation, with the same owner ID in its audio track. The lab UI with metrics, attacks
-and survival curves is ``python demo/lab.py``.
+Runs the full image pipeline (synthid.protect_file): owner-ID watermark + AI disruption.
+The default preset is ``fast`` so a photo finishes in about a minute on a laptop GPU; the
+heavier ``pipeline`` preset is several times slower. Video and audio: ``python -m synthid
+protect`` or ``python demo/lab.py``.
 """
 from __future__ import annotations
 
@@ -15,7 +13,7 @@ import argparse
 import shutil
 import sys
 import tempfile
-import warnings
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,9 +24,11 @@ import gradio as gr  # noqa: E402
 
 from synthid import Settings, Vault, protect_file  # noqa: E402
 from synthid.config import load  # noqa: E402
+from synthid.pipeline import _want_disrupt, get_image_disruptor  # noqa: E402
 from synthid.router import detect_modality  # noqa: E402
 
 CFG = load()
+STATE = {"preset": "fast"}
 _VAULT = {}
 
 
@@ -38,67 +38,55 @@ def _vault() -> Vault:
     return _VAULT["v"]
 
 
-def _hide(n):
-    return [gr.update(value=None, visible=False) for _ in range(n)]
-
-
-def protect(file, owner, progress=gr.Progress()):
-    """One button: route by content, run every stage, hand back the protected file."""
-    if file is None:
-        raise gr.Error("Choose a photo, video or audio file first.")
-    src = Path(file if isinstance(file, str) else file.name)
+def protect(path, owner, progress=gr.Progress()):
+    if not path:
+        raise gr.Error("Add a photo first.")
+    src = Path(path)
     try:
         modality, _ = detect_modality(src)
-    except Exception as e:
-        raise gr.Error(f"Unsupported file: {e}")
-    progress(0.05, desc=f"Protecting {modality}…")
-    out_dir = Path(tempfile.mkdtemp(prefix="synthid_"))
-    work = out_dir / src.name                      # keep the user's file name in the output name
+    except Exception:
+        modality = None
+    if modality != "image":
+        raise gr.Error("That file isn't a supported photo (JPEG, PNG, WebP, BMP or TIFF).")
+
+    st = Settings.from_config(CFG, preset=STATE["preset"])
+    progress(0, desc="Loading model…")
+    dis = get_image_disruptor(st, CFG) if _want_disrupt(st, "image") else None
+    if dis is not None:
+        dis.on_tile = lambda k, n: progress(k / n, desc=f"Protecting… {k}/{n}")
+
+    work = Path(tempfile.mkdtemp(prefix="synthid_")) / src.name
     shutil.copy(src, work)
-    with warnings.catch_warnings(record=True) as ws:
-        warnings.simplefilter("always")
+    t0 = time.time()
+    try:
         rep = protect_file(work, (owner or "").strip() or "Synth-ID user",
-                           settings=Settings.from_config(CFG), vault=_vault(), cfg=CFG)
-    work.unlink(missing_ok=True)                   # the copy of the original; only the protected file stays
-    out = rep["output"]
-    progress(1.0, desc="Done")
-    if modality == "image":
-        size = f"{rep['size'][0]}×{rep['size'][1]}"
-    elif modality == "video":
-        size = f"{rep['width']}×{rep['height']}, {rep['frames']} frames at {rep['fps']:g} fps"
-    else:
-        size = f"{rep['seconds']} s, {rep['sample_rate']} Hz"
-    layers = "AI-disruption + owner watermark" if rep.get("disrupted") else "owner watermark"
-    note = "" if rep.get("disrupted") or modality == "audio" else \
-        " (install PyTorch for the AI-disruption layer)" if any("PyTorch" in str(w.message) for w in ws) else ""
-    status = (f"**Protected.** {Path(out).name} · {size}, same as the original · "
-              f"{rep['bytes'] / 1024:.0f} KB · {layers}{note}")
-    img, vid, aud = _hide(3)
-    if modality == "image":
-        img = gr.update(value=out, visible=True)
-    elif modality == "video":
-        vid = gr.update(value=out, visible=True)
-    else:
-        aud = gr.update(value=out, visible=True)
-    return img, vid, aud, gr.update(value=out, visible=True), status
+                           settings=st, vault=_vault(), cfg=CFG)
+    except Exception as e:
+        raise gr.Error(f"Protection failed: {type(e).__name__}: {e}")
+    finally:
+        if dis is not None:
+            dis.on_tile = None
+        work.unlink(missing_ok=True)
+
+    ok = rep.get("self_verify", {}).get("detected")
+    status = f"{'✓ Protected' if ok else '⚠ Protected, but the watermark did not verify'} · {time.time() - t0:.0f} s"
+    return rep["output"], status
 
 
 def build_ui() -> gr.Blocks:
     with gr.Blocks(title="Synth-ID Protect") as ui:
-        gr.Markdown("# Synth-ID Protect\nUpload a photo, video or voice clip and press **Protect**. "
-                    "You get the same file back, at the same resolution, protected.")
+        gr.Markdown("## Synth-ID Protect")
+        with gr.Row(equal_height=True):
+            inp = gr.Image(label="Original", type="filepath", image_mode=None,
+                           sources=["upload", "clipboard"], height=460)
+            out = gr.Image(label="Protected", type="filepath", interactive=False,
+                           buttons=["download", "fullscreen"], height=460)
         with gr.Row():
-            with gr.Column(scale=1):
-                inp = gr.File(label="Photo, video or audio", file_types=["image", "video", "audio"])
-                owner = gr.Textbox(label="Owner name (optional)", placeholder="Your name or handle")
-                go = gr.Button("Protect", variant="primary", size="lg")
-                status = gr.Markdown()
-            with gr.Column(scale=1):
-                img = gr.Image(label="Protected photo", type="filepath", format="png", interactive=False, visible=False)
-                vid = gr.Video(label="Protected video", interactive=False, visible=False)
-                aud = gr.Audio(label="Protected audio", type="filepath", interactive=False, visible=False)
-                out = gr.File(label="Download protected file", visible=False)
-        go.click(protect, [inp, owner], [img, vid, aud, out, status])
+            owner = gr.Textbox(show_label=False, placeholder="Owner name (optional)", scale=3, container=False)
+            go = gr.Button("Protect", variant="primary", scale=1)
+        status = gr.Markdown()
+        go.click(protect, [inp, owner], [out, status])
+        inp.clear(lambda: (None, ""), None, [out, status])
     return ui
 
 
@@ -107,8 +95,11 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--share", action="store_true", help="create a public gradio.live link")
+    ap.add_argument("--preset", default="fast", help="configs/protect/<preset>.json (default: fast)")
     a = ap.parse_args(argv)
-    build_ui().queue().launch(server_name=a.host, server_port=a.port, share=a.share)
+    STATE["preset"] = a.preset
+    build_ui().queue(default_concurrency_limit=1).launch(
+        server_name=a.host, server_port=a.port, share=a.share, show_error=True)
 
 
 if __name__ == "__main__":

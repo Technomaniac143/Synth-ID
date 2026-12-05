@@ -86,6 +86,7 @@ class ImageDisruptor:
         self.torch = torch
         self.device = torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.tile = int(tile) // 8 * 8
+        self.on_tile: Optional[Callable[[int, int], None]] = None   # progress hook: (tiles done, total)
         self.codec = CodecLayer(CodecConfig.from_dict(cfg.get("codec", {}))) if use_codec else identity_codec
         if protector is None:
             from protect import protect
@@ -133,6 +134,7 @@ class ImageDisruptor:
         x_all = torch.from_numpy(img.astype(np.float32) / 255.0).permute(2, 0, 1)[None]
         out = torch.zeros_like(x_all)
         t = self.tile or max(H, W)
+        n_tiles = -(-H // t) * -(-W // t)
         k = 0
         for y0 in range(0, H, t):
             for x0 in range(0, W, t):
@@ -142,6 +144,8 @@ class ImageDisruptor:
                 xa = self._one(x, eps_255 / 255.0, m, seed + k)
                 out[..., y0:y1, x0:x1] = (xa.detach().float() - x).cpu()
                 k += 1
+                if self.on_tile is not None:
+                    self.on_tile(k, n_tiles)
         d = out[0].permute(1, 2, 0).numpy()[:h, :w] * 255.0
         cap = eps_255 * (msk[:h, :w, None] if msk is not None else 1.0)
         return np.clip(d, -cap, cap).astype(np.float32)

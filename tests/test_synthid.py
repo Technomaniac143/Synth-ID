@@ -298,10 +298,10 @@ def test_verify_reads_browser_marks(tmp_path, vault):
     protect_file(tmp_path / "src.png", "Alice", tmp_path / "py.png", vault=vault)        # "Alice" known to the vault
     for wk, scheme in ((wm_image.WebKey(vault.wm_key.hex()), "browser"), (wm_image.DEMO_WEB_KEY, "browser-demo")):
         marked = wm_image.embed(img, wm_image.web_owner_tag(wk, "Alice"), wk, 3.0)
-        (tmp_path / "b.jpg").write_bytes(jpeg(marked, 70))
+        Image.fromarray(marked).save(tmp_path / "b.jpg", "JPEG", quality=70)
         r = verify_file(tmp_path / "b.jpg", vault=vault)
         assert r["detected"] and r["scheme"] == scheme and r["owners"] == ["Alice"], r
     r = verify_file(tmp_path / "py.png", vault=vault)
     assert r["scheme"] == "python" and r["owners"] == ["Alice"]
-    (tmp_path / "u.jpg").write_bytes(jpeg(img, 70))
+    Image.fromarray(img).save(tmp_path / "u.jpg", "JPEG", quality=70)
     assert not verify_file(tmp_path / "u.jpg", vault=vault)["detected"]

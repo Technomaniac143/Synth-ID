@@ -51,7 +51,6 @@ def test_product_app_returns_same_resolution(tmp_path, monkeypatch):
     monkeypatch.setitem(product.CFG, "synthid", {**product.CFG.get("synthid", {}), "disrupt": "off", "voice_disrupt": "off"})
     src = tmp_path / "photo.png"
     to_pil(SyntheticImages(1, 200)[0][:, :, :152]).save(src)          # 152x200, odd aspect
-    img, vid, aud, out, status = product.protect(str(src), "me", progress=lambda *a, **k: None)
-    path = out["value"]
+    path, status = product.protect(str(src), "me", progress=lambda *a, **k: None)
     assert path.endswith("photo.protected.png") and Image.open(path).size == (152, 200)
-    assert img["visible"] and not vid["visible"] and "Protected" in status
+    assert "Protected" in status
