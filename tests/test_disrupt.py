@@ -98,3 +98,21 @@ def test_image_disruptor_with_ensemble_and_mask():
     mask = np.full((70, 90), 0.5, np.float32)
     out = d.perturbation(rgb, 7, mask, seed=1)
     assert out.shape == (70, 90, 3) and np.abs(out).max() <= 3.5 + 1e-4 and np.abs(out).max() > 0.5
+
+
+def test_perturbation_lowres_budget_and_single_tile(disruptor):
+    disruptor.pcfg.iters = 3
+    rgb = natural_image(270, 480, seed=4)                         # 16:9, short side above the PGD side
+    mask = np.clip(np.random.default_rng(0).random((270, 480)), 0.2, 1).astype(np.float32)
+    tiles = []
+    disruptor.on_tile = lambda k, n: tiles.append((k, n))
+    try:
+        d = disruptor.perturbation_lowres(rgb, 7, mask, seed=1, short_side=64)
+    finally:
+        disruptor.on_tile = None
+    assert d.shape == (270, 480, 3)
+    assert np.all(np.abs(d) <= 7 * mask[..., None] + 1e-4) and np.abs(d).max() > 0.5
+    assert tiles == [(1, 1)]                                      # one low-res tile, not 5x8 full-res tiles
+    assert disruptor.tile == 64                                   # tile size restored afterwards
+    small = disruptor.perturbation_lowres(natural_image(48, 60), 7, None, seed=1, short_side=64)
+    assert small.shape == (48, 60, 3)                             # at/below the side: plain path

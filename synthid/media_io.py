@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -14,12 +15,24 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageOps
 
-FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
-FFPROBE = shutil.which("ffprobe") or "ffprobe"
+def _find_tool(name: str) -> Optional[str]:
+    """ffmpeg/ffprobe on PATH, else a winget install (shells opened before the install lack the PATH entry)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    pkgs = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    if os.name == "nt" and pkgs.is_dir():
+        for exe in sorted(pkgs.glob(f"*FFmpeg*/*/bin/{name}.exe"), reverse=True):
+            return str(exe)
+    return None
+
+
+FFMPEG = _find_tool("ffmpeg") or "ffmpeg"
+FFPROBE = _find_tool("ffprobe") or "ffprobe"
 
 
 def have_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+    return _find_tool("ffmpeg") is not None and _find_tool("ffprobe") is not None
 
 
 def run(cmd: List[str], input: Optional[bytes] = None) -> bytes:
@@ -148,6 +161,29 @@ class VideoInfo:
     codec: str = "h264"
     bit_rate: int = 0
     meta: Dict = field(default_factory=dict)
+    rotation: int = 0                  # display rotation of the source; width/height are already upright
+
+    def total_frames(self) -> int:
+        """Frame count for progress reporting (estimated from the duration when not in the header)."""
+        if self.n_frames:
+            return self.n_frames
+        dur = float(self.meta.get("format", {}).get("duration") or 0)
+        return max(1, round(dur * self.fps))
+
+
+def stream_rotation(v: Dict) -> int:
+    """Display rotation in degrees (0/90/180/270) from a stream's Display Matrix or legacy rotate tag."""
+    rot = 0
+    for sd in v.get("side_data_list", []) or []:
+        if "rotation" in sd:
+            rot = sd["rotation"]
+            break
+    else:
+        rot = (v.get("tags") or {}).get("rotate", 0)
+    try:
+        return int(round(float(rot))) % 360
+    except (TypeError, ValueError):
+        return 0
 
 
 def video_info(path) -> VideoInfo:
@@ -158,26 +194,56 @@ def video_info(path) -> VideoInfo:
     fps = float(num) / float(den or 1) if float(den or 1) else 25.0
     nf = int(v["nb_frames"]) if str(v.get("nb_frames", "")).isdigit() else None
     a = audio_params(meta)
-    return VideoInfo(int(v["width"]), int(v["height"]), fps, f"{num}/{den}", nf, a is not None, a,
-                     v.get("codec_name", "h264"), int(v.get("bit_rate") or 0), meta)
+    w, h, rot = int(v["width"]), int(v["height"]), stream_rotation(v)
+    if rot in (90, 270):               # ffmpeg autorotates on decode: frames arrive upright, i.e. h x w
+        w, h = h, w
+    return VideoInfo(w, h, fps, f"{num}/{den}", nf, a is not None, a,
+                     v.get("codec_name", "h264"), int(v.get("bit_rate") or 0), meta, rot)
+
+
+PIPE_BYTES = 16 << 20   # raw-frame pipe buffer. subprocess's default Windows pipe moves ~50 MB/s
+                        # (2 min just to read 30 s of 1080p); a 16 MB pipe moves >1 GB/s
+
+
+def _pipe(size: int = PIPE_BYTES) -> Tuple[int, int]:
+    """(read_fd, write_fd) of an OS pipe with a large buffer on Windows; plain os.pipe elsewhere."""
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+        r, w = _winapi.CreatePipe(None, size)
+        return msvcrt.open_osfhandle(r, os.O_RDONLY), msvcrt.open_osfhandle(w, 0)
+    return os.pipe()
+
+
+def _read_full(f, mv: memoryview) -> int:
+    got = 0
+    while got < len(mv):
+        k = f.readinto(mv[got:])
+        if not k:
+            break
+        got += k
+    return got
 
 
 def iter_frames(path, info: VideoInfo, chunk: int) -> Iterator[np.ndarray]:
     """Yield (n<=chunk, H, W, 3) uint8 arrays: one GOP at a time, constant memory."""
     cmd = [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    rfd, wfd = _pipe()
+    try:
+        p = subprocess.Popen(cmd, stdout=wfd, stderr=subprocess.DEVNULL)
+    finally:
+        os.close(wfd)                  # the child holds its own copy; EOF arrives when it exits
+    f = os.fdopen(rfd, "rb", buffering=0)
     fsize = info.width * info.height * 3
     try:
         while True:
-            buf = p.stdout.read(fsize * chunk)
-            if not buf:
-                break
-            n = len(buf) // fsize
+            buf = np.empty((chunk, info.height, info.width, 3), np.uint8)
+            n = _read_full(f, memoryview(buf).cast("B")) // fsize
             if n == 0:
                 break
-            yield np.frombuffer(buf[: n * fsize], dtype=np.uint8).reshape(n, info.height, info.width, 3)
+            yield buf[:n]
     finally:
-        p.stdout.close()
+        f.close()
         p.wait()
 
 
@@ -205,6 +271,8 @@ class VideoWriter:
         if audio_path:
             cmd += ["-i", str(audio_path)]
         cmd += ["-map", "0:v:0"] + (["-map", "1:a:0", "-c:a", "copy"] if audio_path else [])
+        if info.width % 2 or info.height % 2:   # yuv420p needs even sizes: pad one edge pixel
+            cmd += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
         cmd += ["-c:v", codec, "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
                 "-g", str(gop), "-keyint_min", str(gop)]
         if maxrate:   # constrained CRF: quality-driven, but never far above the source bitrate
@@ -216,13 +284,20 @@ class VideoWriter:
         if str(path).lower().endswith((".mp4", ".mov", ".m4v")):
             cmd += ["-movflags", "+faststart"]
         cmd += [str(path)]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        rfd, wfd = _pipe()
+        try:
+            self.p = subprocess.Popen(cmd, stdin=rfd, stderr=subprocess.PIPE)
+        finally:
+            os.close(rfd)
+        self.stdin = os.fdopen(wfd, "wb", buffering=0)
 
     def write(self, frames: np.ndarray) -> None:
-        self.p.stdin.write(np.ascontiguousarray(frames, dtype=np.uint8).tobytes())
+        mv = memoryview(np.ascontiguousarray(frames, dtype=np.uint8)).cast("B")
+        while len(mv):
+            mv = mv[self.stdin.write(mv):]
 
     def close(self) -> None:
-        self.p.stdin.close()
+        self.stdin.close()
         err = self.p.stderr.read().decode(errors="replace")
         self.p.stderr.close()
         if self.p.wait() != 0:

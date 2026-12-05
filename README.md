@@ -161,7 +161,7 @@ flowchart TB
 ```text
 protect/   PGD shield engine (SD 1.5 VAE encoder, junk targets, EoT loop, perceptual shaping)
 eval/      Differentiable JPEG codec_layer + EoT augmentations, evaluation harness, plots
-demo/      Shield Studio (Gradio): upload photo -> Protect -> download full-resolution PNG
+demo/      Shield Studio (Gradio): Photo / Video / Verify tabs -> Protect -> download
 scripts/   run_protect.py (batch shield + metrics), edit_check.py (SD img2img ground truth)
 configs/   default.yaml (shared eval config), baseline.json + codec_eot.json (ProtectConfig)
 tests/     pytest suite for all modules (mock/toy encoders, zero downloads required)
@@ -229,6 +229,8 @@ Full parameter reference is available in [protect/README.md](protect/README.md).
 Real creators upload high-resolution photos, not $512\text{ px}$ thumbnails. **Shield Studio** (`demo/app.py`) pairs resource efficiency with straightforward usability:
 
 - **Resolution-Decoupled Efficiency:** Optimizes $\delta$ at the working resolution used by generative editors ($\le 512\text{ px}$), then bicubically upscales and clamps $\delta$ onto the full-resolution original—minimizing VRAM usage and compute time while preserving 1080p/4K sharpness.
+- **Video:** the Video tab runs the same resolution-decoupled PGD on each GOP keyframe (512 px short side, preset `video`, 30 iters), projected to luma and reused across the GOP, plus the owner-ID watermark in frames and audio. A 30 s 1080p clip takes ~3 min on an RTX 5050; phone rotation is applied so output is upright. Settings: `video_pgd_preset`, `video_pgd_side` in `configs/default.yaml`.
+- **Verify tab:** reads the owner ID from any photo, video or audio file and flags face/voice swaps (frame and audio marks that disagree).
 - **Accessible Design:** Two plain-language presets (**Invisible** vs. **Maximum**), automatic EXIF orientation correction, live progress bar updates per iteration, and one-click lossless PNG download.
 
 ```mermaid
@@ -362,7 +364,7 @@ Model weights download automatically from Hugging Face on first use: SD 1.5 VAE 
 ## 11. Commands
 
 ```bash
-# Shield Studio: upload a photo, protect it, download it -> http://127.0.0.1:7860
+# Shield Studio: Photo / Video / Verify tabs -> http://127.0.0.1:7860
 python demo/app.py [--port 7860] [--share]
 
 # Unit tests (fast, offline, no model downloads)

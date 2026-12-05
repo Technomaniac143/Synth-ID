@@ -150,6 +150,37 @@ class ImageDisruptor:
         cap = eps_255 * (msk[:h, :w, None] if msk is not None else 1.0)
         return np.clip(d, -cap, cap).astype(np.float32)
 
+    def perturbation_lowres(self, rgb: np.ndarray, eps_255: float, mask: Optional[np.ndarray] = None,
+                            seed: int = 0, short_side: int = 512) -> np.ndarray:
+        """Like ``perturbation`` but optimised on a copy downscaled to ``short_side`` and upsampled.
+
+        Used for video keyframes: 1080p costs ~1 PGD tile instead of 12. The upsampled delta is
+        smooth (low frequency), which suits video codecs, and generative editors / face-swappers
+        look at the frame at <= 512-1024 px anyway. Same contract: |d| <= eps_255 * mask."""
+        from PIL import Image
+        torch = self.torch
+        h, w = rgb.shape[:2]
+        if short_side <= 0 or min(h, w) <= short_side or eps_255 <= 0:
+            return self.perturbation(rgb, eps_255, mask, seed)
+        f = short_side / min(h, w)
+        lh, lw = max(8, round(h * f / 8) * 8), max(8, round(w * f / 8) * 8)
+        small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize((lw, lh), Image.BOX))
+        m_small = None
+        if mask is not None:
+            m = np.clip(mask, 0, 1).astype(np.float32)
+            m_small = np.asarray(Image.fromarray(m, mode="F").resize((lw, lh), Image.BOX))
+        old_tile = self.tile
+        if lh * lw <= 1024 * 576:      # one tile (no seams) unless the aspect ratio is extreme
+            self.tile = 0
+        try:
+            d = self.perturbation(small, eps_255, m_small, seed)
+        finally:
+            self.tile = old_tile
+        up = torch.nn.functional.interpolate(torch.from_numpy(d).permute(2, 0, 1)[None], size=(h, w),
+                                             mode="bilinear", align_corners=False)[0].permute(1, 2, 0).numpy()
+        cap = eps_255 * (np.clip(mask, 0, 1)[..., None] if mask is not None else 1.0)
+        return np.clip(up, -cap, cap).astype(np.float32)
+
 
 def luma_only(d: np.ndarray) -> np.ndarray:
     """Project an RGB perturbation onto luma (same offset on R, G, B): what survives 4:2:0

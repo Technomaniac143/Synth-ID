@@ -2,7 +2,6 @@
 Run: python -m pytest tests/test_synthid.py -q   (ffmpeg tests skip if ffmpeg is missing)"""
 import io
 import json
-import shutil
 import subprocess
 
 import numpy as np
@@ -10,12 +9,13 @@ import pytest
 from PIL import Image
 from scipy import ndimage
 
-from synthid import payload, wm_audio, wm_image
+from synthid import media_io, payload, wm_audio, wm_image
 from synthid.pipeline import Settings, protect_file, protect_image_array, verify_file
 from synthid.router import detect_modality
 from synthid.vault import Vault
 
-HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+HAS_FFMPEG = media_io.have_ffmpeg()
+FF = media_io.FFMPEG
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not installed")
 KEY = bytes(range(32))
 TAG = 0xA5C3F00D
@@ -237,7 +237,7 @@ def test_protect_and_verify_audio_file(tmp_path, vault):
     rep = protect_file(src, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={})
     assert rep["self_verify"]["detected"] and rep["snr_db"] > 30
     low = tmp_path / "low.opus"
-    subprocess.run(["ffmpeg", "-v", "error", "-i", rep["output"], "-c:a", "libopus", "-b:a", "24k", str(low)], check=True)
+    subprocess.run([FF, "-v", "error", "-i", rep["output"], "-c:a", "libopus", "-b:a", "24k", str(low)], check=True)
     assert verify_file(low, vault=vault)["owners"] == ["Kamesh"]
 
 
@@ -248,7 +248,7 @@ def test_protect_and_verify_video_with_audio(tmp_path, vault):
     Image.fromarray(natural_image(480, 640, seed=5)).save(still)
     x, sr = speechlike(10, 44100, seed=2)
     write_audio(wav, x, sr)
-    subprocess.run(["ffmpeg", "-v", "error", "-loop", "1", "-i", str(still), "-i", str(wav), "-filter_complex",
+    subprocess.run([FF, "-v", "error", "-loop", "1", "-i", str(still), "-i", str(wav), "-filter_complex",
                     "[0:v]scale=800:-2,crop=640:480:'40+40*sin(t)':20,format=yuv420p[v]",
                     "-map", "[v]", "-map", "1:a", "-t", "10", "-r", "25", "-c:v", "libx264", "-crf", "20",
                     "-c:a", "aac", "-b:a", "128k", str(src)], check=True)
@@ -257,14 +257,71 @@ def test_protect_and_verify_video_with_audio(tmp_path, vault):
     assert rep["frames"] == 250 and rep["self_verify"]["binding"] == "match"
     assert rep["psnr_db_keyframes"] > 38
     re = tmp_path / "re.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-i", rep["output"], "-c:v", "libx264", "-crf", "26",
+    subprocess.run([FF, "-v", "error", "-i", rep["output"], "-c:v", "libx264", "-crf", "26",
                     "-c:a", "libmp3lame", "-b:a", "96k", str(re)], check=True)
     v = verify_file(re, vault=vault)
     assert v["owners"] == ["Kamesh"] and v["binding"] == "match", (v["binding"], v["sync_z"], v["bit_error_rate"], v.get("audio"))
     swapped = tmp_path / "swapped.mp4"                              # face kept, voice replaced
-    subprocess.run(["ffmpeg", "-v", "error", "-i", str(re), "-f", "lavfi", "-i", "sine=f=300:d=10",
+    subprocess.run([FF, "-v", "error", "-i", str(re), "-f", "lavfi", "-i", "sine=f=300:d=10",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", str(swapped)], check=True)
     assert "audio replaced" in verify_file(swapped, vault=vault)["binding"]
+
+
+def _clip(path, w, h, seconds=4, fps=25, audio=False, rotate=0):
+    """Small H.264 clip panning over a photo-like still; optional speech track and display rotation."""
+    still = path.with_suffix(".png")
+    Image.fromarray(natural_image(h + 64, w + 96, seed=9)).save(still)
+    cmd = [FF, "-v", "error", "-y", "-loop", "1", "-i", str(still)]
+    if audio:
+        wav = path.with_suffix(".wav")
+        x, sr = speechlike(seconds, 44100, seed=4)
+        media_io.write_audio(wav, x, sr)
+        cmd += ["-i", str(wav)]
+    cmd += ["-filter_complex", f"[0:v]crop={w}:{h}:'48+40*sin(t)':32,format=yuv444p[v]", "-map", "[v]"]
+    cmd += (["-map", "1:a", "-c:a", "aac", "-b:a", "128k"] if audio else [])
+    cmd += ["-t", str(seconds), "-r", str(fps), "-c:v", "libx264", "-crf", "20", str(path)]
+    subprocess.run(cmd, check=True)
+    if rotate:
+        tagged = path.with_name(path.stem + "_rot" + path.suffix)
+        subprocess.run([FF, "-v", "error", "-y", "-display_rotation", str(rotate), "-i", str(path),
+                        "-c", "copy", str(tagged)], check=True)
+        return tagged
+    return path
+
+
+@needs_ffmpeg
+def test_rotated_phone_video_comes_out_upright(tmp_path, vault):
+    src = _clip(tmp_path / "phone.mp4", 320, 240, rotate=90)
+    info = media_io.video_info(src)
+    assert info.rotation == 90 and (info.width, info.height) == (240, 320)    # upright, as decoded
+    first = next(media_io.iter_frames(src, info, 1))[0]
+    rep = protect_file(src, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={})
+    out = media_io.video_info(rep["output"])
+    assert out.rotation == 0 and (out.width, out.height) == (240, 320) and rep["rotation"] == 90
+    prot = next(media_io.iter_frames(rep["output"], out, 1))[0]
+    assert psnr_np(first, prot) > 30                                           # same picture, not scrambled
+    assert verify_file(rep["output"], vault=vault)["owners"] == ["Kamesh"]
+
+
+@needs_ffmpeg
+def test_odd_size_video_and_progress(tmp_path, vault):
+    src = tmp_path / "odd.mp4"
+    _clip(src, 320, 240, seconds=3)
+    odd = tmp_path / "odd_crop.mkv"                                            # 4:4:4 allows odd sizes
+    subprocess.run([FF, "-v", "error", "-y", "-i", str(src), "-vf", "crop=319:239:0:0", "-c:v", "libx264",
+                    "-pix_fmt", "yuv444p", "-crf", "18", str(odd)], check=True)
+    steps = []
+    rep = protect_file(odd, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={},
+                       progress=lambda f, text: steps.append(f))
+    out = media_io.video_info(rep["output"])
+    assert (out.width, out.height) == (320, 240) and rep["frames"] == 75       # padded to even, all frames
+    assert rep["self_verify"]["detected"]
+    assert steps and steps == sorted(steps) and steps[-1] >= 0.95
+
+
+def psnr_np(a, b):
+    mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
+    return 99.0 if mse == 0 else 10 * np.log10(255.0 ** 2 / mse)
 
 
 @needs_ffmpeg

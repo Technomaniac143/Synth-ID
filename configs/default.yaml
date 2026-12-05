@@ -55,6 +55,8 @@ synthid:                 # end-to-end pipeline (synthid/pipeline.py Settings)
   gop_seconds: 2
   video_mask_floor: 0.6   # video mask is flatter: codec AQ starves textured regions
   video_crf: 18
+  video_pgd_preset: video  # PGD preset for video keyframes (fast, 30 iters)
+  video_pgd_side: 512    # PGD on keyframes downscaled to this short side (0 = full res, ~12x slower at 1080p)
   match_bitrate: true    # cap at source bitrate * (1 + video_size_allowance) ...
   video_size_allowance: 0.0
   video_min_bpp: 0.03    # ... never below this floor: survival is priority 1, size priority 3

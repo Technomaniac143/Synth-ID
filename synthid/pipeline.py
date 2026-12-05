@@ -26,9 +26,11 @@ import secrets
 import tempfile
 import time
 import warnings
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+Progress = Optional[Callable[[float, str], None]]   # progress(fraction 0..1, short text)
 
 import numpy as np
 
@@ -55,6 +57,9 @@ class Settings:
     video_mask_floor: float = 0.6      # flatter mask than stills: x264/x265 adaptive quantisation
                                        # spends fewest bits on texture, where the mask peaks
     video_crf: int = 18
+    video_pgd_preset: str = "video"    # PGD preset for video keyframes (configs/protect/<preset>.json)
+    video_pgd_side: int = 512          # PGD on keyframes downscaled to this short side, then upsampled
+                                       # (0 = full resolution: ~12x slower at 1080p)
     video_preset: str = "medium"
     match_bitrate: bool = True         # cap video bitrate near the source (small file-size delta) ...
     video_size_allowance: float = 0.0  # ... at source bitrate * (1 + allowance) (a peak cap: average lands a bit above)...
@@ -164,10 +169,17 @@ def protect_image_array(rgb: np.ndarray, tag: int, key: bytes, st: Settings, dis
             "seconds": round(time.perf_counter() - t0, 2)}
 
 
-def _protect_image(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int) -> Dict:
+def _protect_image(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int,
+                   progress: Progress = None) -> Dict:
     rgb, info = media_io.read_image(src)
     dis = get_image_disruptor(st, cfg) if _want_disrupt(st, "image") else None
-    res = protect_image_array(rgb, tag, key, st, dis, seed)
+    if dis is not None and progress is not None:
+        dis.on_tile = lambda k, n: progress(0.95 * k / n, f"Protecting… {k}/{n}")
+    try:
+        res = protect_image_array(rgb, tag, key, st, dis, seed)
+    finally:
+        if dis is not None:
+            dis.on_tile = None
     data = media_io.encode_image(res.pop("rgb"), info)
     dst.write_bytes(data)
     baseline = len(media_io.encode_image(rgb, info))       # same encoder settings, unprotected
@@ -213,20 +225,26 @@ def _protect_audio(src: Path, dst: Path, tag: int, key: bytes, st: Settings) -> 
 
 # ----------------------------------------------------------------------------- video
 
-def _protect_video(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int) -> Dict:
+def _protect_video(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int,
+                   progress: Progress = None) -> Dict:
     from .disrupt import luma_only
+    report_progress = progress or (lambda f, t: None)
     info = media_io.video_info(src)
     gop = max(1, round(info.fps * st.gop_seconds))
-    dis = get_image_disruptor(st, cfg) if _want_disrupt(st, "video") else None
+    total = info.total_frames()
+    dis = get_image_disruptor(replace(st, preset=st.video_pgd_preset), cfg) if _want_disrupt(st, "video") else None
     eps_adv = max(0.0, math.floor(st.eps_255 - math.ceil(st.wm_strength_255)))
     k = wm_image.embed_scale(info.height, info.width, video=True)
     pattern = wm_image.tiled(wm_image.tile_pattern(key, tag, k), info.height, info.width)
     report: Dict = {"width": info.width, "height": info.height, "fps": round(info.fps, 3), "gop": gop,
-                    "wm_grid_scale": k,
+                    "rotation": info.rotation, "wm_grid_scale": k,
                     "disrupted": dis is not None, "frames": 0}
+    if dis is not None:
+        report["pgd"] = {"preset": st.video_pgd_preset, "short_side": st.video_pgd_side or None}
     with tempfile.TemporaryDirectory(prefix="synthid_") as tmp:
         audio_path = None
         if info.has_audio:
+            report_progress(0.0, "Watermarking audio…")
             x, sr = media_io.read_audio(src)
             ares = _protect_audio_array(x, sr, tag, key, st)          # cross-modal binding
             ext = ".opus" if dst.suffix.lower() == ".webm" else ".m4a"
@@ -250,18 +268,32 @@ def _protect_video(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg
                 adv = np.zeros((info.height, info.width, 3), np.float32)
                 if dis is not None and eps_adv > 0:
                     kf_wm = np.clip(np.rint(key_frame + wm[..., None]), 0, 255).astype(np.uint8)
-                    adv = luma_only(dis.perturbation(kf_wm, eps_adv, mask, seed + g_i))
+                    if st.video_pgd_side:
+                        adv = luma_only(dis.perturbation_lowres(kf_wm, eps_adv, mask, seed + g_i, st.video_pgd_side))
+                    else:
+                        adv = luma_only(dis.perturbation(kf_wm, eps_adv, mask, seed + g_i))
+                # The same delta goes on every frame of the GOP, strongest on the I-frame. Frames are
+                # integers, so rint(f + d) == f + rint(d): one int16 delta per weight, then one add.
+                delta = wm[..., None] + adv
+                dq_i = np.rint(np.clip(delta, -st.eps_255, st.eps_255)).astype(np.int16)
+                dq_p = np.rint(np.clip(0.85 * delta, -st.eps_255, st.eps_255)).astype(np.int16)
                 out = np.empty_like(frames)
-                for i, f in enumerate(frames):
-                    weight = 1.0 if i == 0 else 0.85                 # strongest on the I-frame
-                    o = f.astype(np.float32) + weight * wm[..., None] + adv
-                    o = np.clip(o, f.astype(np.float32) - st.eps_255, f.astype(np.float32) + st.eps_255)
-                    out[i] = np.clip(np.rint(o), 0, 255).astype(np.uint8)
+                for a in range(0, len(frames), 8):                   # 8-frame slabs bound the int16 copy
+                    b = min(a + 8, len(frames))
+                    slab = frames[a:b].astype(np.int16)
+                    slab[1 if a == 0 else 0:] += dq_p
+                    if a == 0:
+                        slab[0] += dq_i
+                    np.clip(slab, 0, 255, out=slab)
+                    out[a:b] = slab
                 if g_i < 4:
                     psnrs.append(psnr(frames[0], out[0]))
                 w.write(out)
                 report["frames"] += len(frames)
+                done = min(report["frames"], total)
+                report_progress(0.95 * done / total, f"Protecting… frame {done}/{total}")
         finally:
+            report_progress(0.96, "Encoding…")
             w.close()
     report["psnr_db_keyframes"] = round(float(np.mean(psnrs)), 2) if psnrs else None
     report["bytes"] = dst.stat().st_size
@@ -283,7 +315,8 @@ def default_output(src: Path, modality: str) -> Path:
 
 
 def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
-                 vault: Optional[Vault] = None, cfg: Optional[Dict] = None) -> Dict:
+                 vault: Optional[Vault] = None, cfg: Optional[Dict] = None, progress: Progress = None) -> Dict:
+    """Protect one file. ``progress(fraction, text)``, if given, is called as the work advances."""
     cfg = cfg if cfg is not None else _load_cfg()
     st = settings or Settings.from_config(cfg)
     vault = vault or Vault()
@@ -298,11 +331,11 @@ def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
     tmp_dst = dst.with_name(dst.stem + ".partial" + dst.suffix)
     try:
         if modality == "image":
-            rep = _protect_image(src, tmp_dst, tag, key, st, cfg, seed)
+            rep = _protect_image(src, tmp_dst, tag, key, st, cfg, seed, progress)
         elif modality == "audio":
             rep = _protect_audio(src, tmp_dst, tag, key, st)
         else:
-            rep = _protect_video(src, tmp_dst, tag, key, st, cfg, seed)
+            rep = _protect_video(src, tmp_dst, tag, key, st, cfg, seed, progress)
         os.replace(tmp_dst, dst)
     finally:
         if tmp_dst.exists():
@@ -310,6 +343,8 @@ def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
     report = {"input": str(src), "output": str(dst), "modality": modality, "format": detail,
               "owner": owner, "owner_tag": tag, **rep, "total_seconds": round(time.perf_counter() - t0, 2)}
     if st.self_verify:
+        if progress is not None:
+            progress(0.98, "Verifying…")
         v = verify_file(dst, vault=vault, cfg=cfg)
         report["self_verify"] = {k: v.get(k) for k in ("detected", "owner_tag", "sync_z", "bit_error_rate", "binding")}
         if v.get("owner_tag") != tag:
