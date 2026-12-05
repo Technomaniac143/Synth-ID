@@ -26,10 +26,15 @@ class VAEEncoder(nn.Module):
         super().__init__()
         from diffusers import AutoencoderKL
 
+        from protect.hub import pinned_revision, use_safetensors
+
         self.device_ = torch.device(device) if device is not None else default_device()
         self.dtype_ = dtype
         kwargs = {"subfolder": subfolder} if subfolder else {}
-        self.vae = AutoencoderKL.from_pretrained(model_id, torch_dtype=dtype, **kwargs).to(self.device_).eval()
+        self.vae = AutoencoderKL.from_pretrained(
+            model_id, torch_dtype=dtype, revision=pinned_revision(model_id),
+            use_safetensors=use_safetensors(model_id), **kwargs,
+        ).to(self.device_).eval()
         self.vae.requires_grad_(False)
         self.scaling = float(getattr(self.vae.config, "scaling_factor", 0.18215))
 
@@ -47,10 +52,15 @@ class CLIPImageEncoder(nn.Module):
         super().__init__()
         from transformers import CLIPModel, CLIPTokenizer
 
+        from protect.hub import pinned_revision, use_safetensors
+
+        rev = pinned_revision(model_id)
         self.device_ = torch.device(device) if device is not None else default_device()
-        self.model = CLIPModel.from_pretrained(model_id).to(self.device_).eval()
+        self.model = CLIPModel.from_pretrained(
+            model_id, revision=rev, use_safetensors=use_safetensors(model_id)
+        ).to(self.device_).eval()
         self.model.requires_grad_(False)
-        self.tokenizer = CLIPTokenizer.from_pretrained(model_id)
+        self.tokenizer = CLIPTokenizer.from_pretrained(model_id, revision=rev)
         self.size = int(self.model.config.vision_config.image_size)
         self.register_buffer("mean", torch.tensor(CLIP_MEAN).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("std", torch.tensor(CLIP_STD).view(1, 3, 1, 1), persistent=False)
@@ -115,9 +125,12 @@ class Img2Img:
                  device=None, dtype: Optional[torch.dtype] = None):
         from diffusers import StableDiffusionImg2ImgPipeline
 
+        from protect.hub import pinned_revision, use_safetensors
+
         self.device = torch.device(device) if device is not None else default_device()
         self.dtype = dtype or (torch.float16 if self.device.type == "cuda" else torch.float32)
-        kw = dict(torch_dtype=self.dtype, safety_checker=None, requires_safety_checker=False)
+        kw = dict(torch_dtype=self.dtype, safety_checker=None, requires_safety_checker=False,
+                  revision=pinned_revision(model_id), use_safetensors=use_safetensors(model_id))
         pipe = None
         if self.dtype == torch.float16:
             try:

@@ -52,7 +52,12 @@ def load_vae_encoder(
     if key not in _CACHE:
         from diffusers import AutoencoderKL
 
-        vae = AutoencoderKL.from_pretrained(model_id, subfolder=subfolder, torch_dtype=dtype)
+        from .hub import pinned_revision, use_safetensors
+
+        vae = AutoencoderKL.from_pretrained(
+            model_id, subfolder=subfolder, torch_dtype=dtype,
+            revision=pinned_revision(model_id), use_safetensors=use_safetensors(model_id),
+        )
         vae.requires_grad_(False)
         vae.eval()
         _CACHE[key] = VAEEncoder(vae).to(device)

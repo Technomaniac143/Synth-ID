@@ -1,5 +1,5 @@
-"""Lightweight visibility metrics for Person A's tuning tables.
-(Person B's eval/ harness is the source of truth for reported numbers.)"""
+"""Lightweight visibility metrics for the protect/ tuning tables.
+(The eval/ harness is the source of truth for reported numbers.)"""
 from __future__ import annotations
 
 import io as _io
@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 
 def psnr(a: torch.Tensor, b: torch.Tensor) -> float:
+    """Peak signal-to-noise ratio in dB for images in [0, 1]."""
     mse = F.mse_loss(a.float(), b.float()).item()
     return float("inf") if mse == 0 else 10 * torch.log10(torch.tensor(1.0 / mse)).item()
 

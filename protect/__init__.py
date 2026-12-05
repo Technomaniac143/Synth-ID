@@ -1,4 +1,4 @@
-"""Person A: protection engine.
+"""Protection engine.
 
     from protect import protect
     x_prot = protect(x, eps=8/255, codec=codec_layer)   # x: (B,3,H,W) in [0,1]

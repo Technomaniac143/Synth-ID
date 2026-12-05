@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, fields
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
@@ -25,6 +25,7 @@ DIST_FNS = ("l2", "cosine")
 
 @dataclass
 class ProtectConfig:
+    """All PGD settings: budget, steps, schedule, loss mode, EoT and perceptual shaping."""
     eps: float = 8 / 255
     iters: int = 200
     step_size: Optional[float] = None       # None -> eps / 10
@@ -142,7 +143,7 @@ def _rate_proxy(delta: torch.Tensor) -> torch.Tensor:
 
 # ----------------------------------------------------------------------------- main API
 
-def protect(
+def protect(  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
     image: torch.Tensor,
     eps: Optional[float] = None,
     codec: Callable[..., torch.Tensor] = identity_codec,

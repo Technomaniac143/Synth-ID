@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -36,6 +36,7 @@ def load_image(path: Union[str, Path], size: Optional[Union[int, Tuple[int, int]
 
 
 def to_pil(x: torch.Tensor) -> Image.Image:
+    """Convert a (1, 3, H, W) tensor in [0, 1] to an 8-bit PIL image."""
     arr = (x.detach().clamp(0, 1)[0].permute(1, 2, 0).cpu().numpy() * 255.0).round().astype(np.uint8)
     return Image.fromarray(arr)
 
@@ -47,6 +48,7 @@ def save_image(x: torch.Tensor, path: Union[str, Path], **pil_kwargs) -> None:
 
 
 def list_images(path: Union[str, Path]) -> List[Path]:
+    """List the images in a folder (or the single file given), sorted by name."""
     p = Path(path)
     if p.is_file():
         return [p]

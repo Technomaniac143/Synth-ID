@@ -40,8 +40,11 @@ def main():
     from PIL import Image
 
     dtype = torch.float16 if args.device != "cpu" else torch.float32
+    from protect.hub import pinned_revision, use_safetensors
+
     pipe = StableDiffusionImg2ImgPipeline.from_pretrained(
-        args.model, torch_dtype=dtype, safety_checker=None, requires_safety_checker=False
+        args.model, torch_dtype=dtype, safety_checker=None, requires_safety_checker=False,
+        revision=pinned_revision(args.model), use_safetensors=use_safetensors(args.model),
     ).to(args.device)
     pipe.set_progress_bar_config(disable=True)
 

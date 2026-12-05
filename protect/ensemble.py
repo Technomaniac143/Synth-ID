@@ -41,6 +41,7 @@ CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
 
 @dataclass(frozen=True)
 class MemberSpec:
+    """One encoder in the ensemble: model, loss mode, distance and weight."""
     kind: str                         # "vae" | "clip" | "openclip"
     model_id: str
     subfolder: Optional[str] = None
@@ -106,10 +107,14 @@ class CLIPImageEncoder(nn.Module):
         from transformers.utils import logging as hf_logging
         hf_logging.disable_progress_bar()
         hf_logging.set_verbosity_error()   # the unused text-tower keys are expected, not an error
+        from .hub import pinned_revision, use_safetensors
+
+        pin = {"revision": pinned_revision(model_id), "use_safetensors": use_safetensors(model_id)}
         try:
-            m = CLIPVisionModelWithProjection.from_pretrained(model_id, torch_dtype=dtype, local_files_only=True)
+            m = CLIPVisionModelWithProjection.from_pretrained(  # nosec B615
+                model_id, torch_dtype=dtype, local_files_only=True, **pin)
         except (OSError, ValueError):
-            m = CLIPVisionModelWithProjection.from_pretrained(model_id, torch_dtype=dtype)
+            m = CLIPVisionModelWithProjection.from_pretrained(model_id, torch_dtype=dtype, **pin)  # nosec B615
         self.model = m.eval().requires_grad_(False).to(device)
         self.size = int(m.config.image_size)
         self.register_buffer("mean", torch.tensor(CLIP_MEAN).view(1, 3, 1, 1), persistent=False)

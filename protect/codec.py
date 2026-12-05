@@ -1,10 +1,10 @@
 """Codec hook between the perturbed image and the encoder.
 
-Shared interface (locked with Person B):
+Shared interface (locked with eval/codec.py):
     codec_layer(x: Tensor, quality: Optional[float] = None) -> Tensor
     x is (B, 3, H, W) in [0, 1]; output is in [0, 1] and differentiable w.r.t. x.
 
-Until Person B delivers `codec_layer`, `identity_codec` is the stub.
+When `eval.codec` is unavailable, `identity_codec` is the stub.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ CodecFn = Callable[..., torch.Tensor]
 
 
 def identity_codec(x: torch.Tensor, quality: Optional[float] = None) -> torch.Tensor:
-    """No-compression stub with the same signature as Person B's codec_layer."""
+    """No-compression stub with the same signature as eval.codec.codec_layer."""
     return x
 
 
