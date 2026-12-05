@@ -1,271 +1,402 @@
 <div align="center">
 
-# 🛡️ Synth-ID
+# Synth-ID
 
-### Compression-surviving protective watermarking for images, video and voice
+**Proactive Deepfake Shield — Adversarial image poisoning engineered to survive social-media compression.**
 
-**Break AI editors, deepfake and voice-cloning tools, and keep a recoverable owner ID that survives JPEG, H.264/H.265, MP3/AAC/Opus, resizing, cropping and re-uploads.**
-
-![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-CUDA%20%7C%20CPU-EE4C2C?logo=pytorch&logoColor=white)
-![Media](https://img.shields.io/badge/media-image%20%C2%B7%20video%20%C2%B7%20voice-0EA5E9)
-![Gradio](https://img.shields.io/badge/demo-Gradio-F97316?logo=gradio&logoColor=white)
-![ffmpeg](https://img.shields.io/badge/needs-ffmpeg-007808?logo=ffmpeg&logoColor=white)
-
-[Quick start](#-quick-start) · [How it works](#-how-it-works) · [Results](#-measured-results) · [Settings](#%EF%B8%8F-settings) · [Limits](#%EF%B8%8F-known-limits)
+![Target](https://img.shields.io/badge/target-SD%201.5%20VAE-8A2BE2)
+![Interface](https://img.shields.io/badge/interface-Gradio-F97316?logo=gradio&logoColor=white)
 
 </div>
 
 ---
 
-With a handful of public photos or a few seconds of someone's voice, anyone can produce a convincing deepfake. Checking a fake *after* it goes viral is too late.
+## Executive Summary
 
-**Synth-ID** protects media *before* it is shared. It embeds an imperceptible signal that does two jobs:
+With just a 10-second voice note or a handful of public photos from social media, bad actors can synthesize convincing deepfakes to defraud families, impersonate executives on live video calls, or spread disinformation. Waiting to verify manipulated media *after* it has gone viral is too late.
 
-| | Layer | What it does |
+**Synth-ID** is the **proactive image-shielding engine** for a **Deepfake Shield & Live Fake-Media Detector** platform. Before a creator publishes a photo online, Synth-ID injects a bounded adversarial perturbation that steers generative models' internal representation (the Stable Diffusion 1.5 VAE latent space) toward a meaningless "junk" target—causing downstream AI editors and face-swappers to output broken, unusable artifacts.
+
+Unlike naive perturbations that are stripped away the moment an image is uploaded, Synth-ID optimizes **through a differentiable JPEG codec with random resizes, crops, shifts, and blur (Expectation over Transformation)** so the protection persists through real-world social-media re-compression pipelines.
+
+---
+
+## Contents
+
+1. [Problem Statement Alignment & Dual-Defense Scope](#1-problem-statement-alignment--dual-defense-scope)
+2. [Evaluation Focus Alignment](#2-evaluation-focus-alignment)
+3. [How It Works](#3-how-it-works)
+4. [System Architecture & Code Quality](#4-system-architecture--code-quality)
+5. [The Protection Engine](#5-the-protection-engine)
+6. [Shield Studio — Accessibility & Efficiency](#6-shield-studio--accessibility--efficiency)
+7. [Testing & Evaluation Harness](#7-testing--evaluation-harness)
+8. [Visibility vs. Protection Trade-Off](#8-visibility-vs-protection-trade-off)
+9. [Security & Responsible Implementation](#9-security--responsible-implementation)
+10. [Setup & Hardware Benchmarks](#10-setup--hardware-benchmarks)
+11. [Commands](#11-commands)
+12. [Known Limitations & Roadmap](#12-known-limitations--roadmap)
+
+---
+
+## 1. Problem Statement Alignment & Dual-Defense Scope
+
+Defending against modern deepfake impersonation requires a two-way architecture: **proactive poisoning before publication** and **real-time detection during live communication**.
+
+```mermaid
+flowchart TB
+    subgraph L1["Layer 1: Proactive Shield Studio (Pre-Publication)"]
+        direction LR
+        P1["Image Shielding<br/>(Synth-ID PGD + EoT)<br/>Status: Implemented"]
+        P2["Compression Survival<br/>Benchmark Harness<br/>Status: Implemented"]
+        P3["Voice/Video Poisoning &<br/>Tamper-Proof Stamp<br/>Status: Roadmap"]
+    end
+
+    subgraph L2["Layer 2: Live Fake-Media Detector (Real-Time Call Defense)"]
+        direction LR
+        D1["Browser Extension Overlay<br/>Sub-Second Face & Voice Alerts<br/>Status: Roadmap"]
+    end
+
+    U1["Creator publishes media"] --> L1
+    L1 --> M["Protected Media Online<br/>AI cloners output junk"]
+    U2["Live Video Call"] --> L2
+    L2 --> A["Real-Time Alert +<br/>Suspicious Region/Timestamp"]
+
+    style P1 fill:#1e40af,color:#fff,stroke:#1e3a8a
+    style P2 fill:#1e40af,color:#fff,stroke:#1e3a8a
+    style P3 fill:#475569,color:#fff,stroke:#334155
+    style D1 fill:#475569,color:#fff,stroke:#334155
+```
+
+| Platform Component | Role in Dual-Defense Scenario | Current Status |
 |---|---|---|
-| 🧪 | **AI disruption** | Pushes generative models' view of the media toward junk, so AI editors, deepfake and cloning tools produce garbage |
-| 🔖 | **Owner ID watermark** | Carries an error-corrected owner ID that can be recovered after compression, resizing, cropping and re-uploads, without the original |
-
-One pipeline ties together the protection engine (`protect/`) and the codec layer, attack suite and demos (`eval/`, `demo/`).
-
----
-
-## 📌 Contents
-
-- [Quick start](#-quick-start)
-- [How it works](#-how-it-works)
-- [Pipeline stages](#-pipeline-stages)
-- [Verification](#-verification)
-- [Measured results](#-measured-results)
-- [Settings](#%EF%B8%8F-settings)
-- [Project layout](#-project-layout)
-- [Development](#-development)
-- [Known limits](#%EF%B8%8F-known-limits)
+| **Proactive Image Shield** | Poisons creator photos before posting so AI editors produce distorted junk, even after platform re-compression. | **Implemented** (`protect/`, `eval/`, `demo/app.py`) |
+| **Compression Survival Benchmark** | Proves the shield outperforms random noise after JPEG, WebP, rescaling, cropping, blur, and re-upload chains. | **Implemented** (`eval/`, `scripts/edit_check.py`) |
+| **Voice/Video Shield & Tamper-Proof Stamp** | Extends adversarial poisoning to 10-second voice clips, video frames, and cryptographic provenance stamps. | **Roadmap** |
+| **Live Call Deepfake Detector** | Browser-side tool that flags swapped faces and cloned voices within a second, highlighting suspicious regions and timestamps. | **Roadmap** |
 
 ---
 
-## 🚀 Quick start
+## 2. Evaluation Focus Alignment
+
+| Focus Area | Impact Tier | Implementation in Synth-ID |
+|---|---|---|
+| **Problem Statement Alignment** | **High Impact** | Directly delivers the proactive "Shield before posting" defense against AI photo editing and cloning, engineered to survive social-media JPEG/resize pipelines, with a clear architectural path to audio/video and live detection. |
+| **Code Quality** | **High Impact** | Strict modular separation (`protect/`, `eval/`, `demo/`, `scripts/`, `configs/`, `tests/`), locked tensor interfaces, config-driven experiments (`YAML`/`JSON`), and graceful fallback logic (`identity_codec`). |
+| **Testing** | **High Impact** | Offline `pytest` unit suite using mock/toy encoders (zero downloads), automated survival benchmark (`eval.run`) against a random-noise baseline, and Stable Diffusion 1.5 `img2img` ground-truth verification (`edit_check.py`). |
+| **Efficiency** | **Medium Impact** | Optimizes perturbations at working resolution ($\le 512\text{ px}$) and bicubically transfers them to full-resolution originals (1080p/4K), keeping GPU runtime to ~15–60s on an RTX 5050 without sacrificing photo sharpness. |
+| **Security** | **Medium Impact** | 100% local execution (user photos never leave the device), strictly clamped $L_\infty$ pixel budgets, defensive-only design, and transparent disclosure of visibility/strength trade-offs. |
+| **Accessibility** | **Low Impact** | No-code **Shield Studio** (Gradio) with two plain-language presets (**Invisible** vs. **Maximum**), automatic EXIF rotation handling, live iteration progress bar, and one-click lossless PNG download. |
+
+---
+
+## 3. How It Works
+
+```mermaid
+flowchart LR
+    A["Creator's Photo"] --> B["Synth-ID Shield<br/>protect()"]
+    B --> C["Protected Photo<br/>(Normal to Human Eyes)"]
+    C --> D["Social Media Upload<br/>JPEG · Resize · Crop"]
+    D --> E["Scammer's AI Editor<br/>(SD 1.5 img2img)"]
+    E --> F["Broken, Distorted Output<br/>(Design Goal)"]
+
+    A -.-> G["Unprotected Upload"] -.-> H["Scammer's AI Editor"] -.-> I["Convincing Deepfake"]
+
+    style B fill:#1d4ed8,color:#fff,stroke:#1e3a8a
+    style F fill:#b91c1c,color:#fff,stroke:#7f1d1d
+    style I fill:#15803d,color:#fff,stroke:#14532d
+```
+
+> **Note:** "Normal to Human Eyes" applies to the **Invisible** mode. See [Section 8: Visibility vs. Protection Trade-Off](#8-visibility-vs-protection-trade-off) for measured PSNR/SSIM metrics.
+
+---
+
+## 4. System Architecture & Code Quality
+
+The repository is organized into decoupled modules with locked interfaces so the protection engine, differentiable codec, evaluation harness, and UI can be tested, swapped, or extended independently.
+
+```mermaid
+flowchart TB
+    subgraph A["protect/ — Proactive Shield Engine"]
+        direction TB
+        A1["attack.py<br/>PGD Loop · ProtectConfig"]
+        A2["encoder.py<br/>SD 1.5 VAE Encoder"]
+        A3["targets.py<br/>Junk Target Latents"]
+        A4["perceptual.py<br/>Texture Masking"]
+        A5["codec.py<br/>load_codec()"]
+    end
+
+    subgraph B["eval/ — Codec & Survival Benchmark"]
+        direction TB
+        B1["codec.py<br/>Differentiable JPEG codec_layer"]
+        B2["augment.py<br/>EoT Augmentations"]
+        B3["harness.py<br/>evaluate() · bind_protect()"]
+        B4["transforms.py<br/>Real-World Attack Suite"]
+        B5["models.py · metrics.py · plots.py"]
+    end
+
+    subgraph C["Entry Points"]
+        direction TB
+        C1["demo/app.py<br/>Shield Studio (Gradio)"]
+        C2["scripts/run_protect.py<br/>Batch Shield + Metrics"]
+        C3["scripts/edit_check.py<br/>SD img2img Ground Truth"]
+        C4["python -m eval.run<br/>Survival Benchmark"]
+    end
+
+    CFG[("configs/<br/>default.yaml<br/>baseline.json · codec_eot.json")]
+
+    A5 -- "default: eval.codec:codec_layer" --> B1
+    B1 --> B2
+    A1 --> A2 & A3 & A4
+    C1 --> A1 & B1
+    C2 --> A1 & A5
+    C4 --> B3 --> A1
+    B3 --> B4 & B5
+    CFG -.-> C2 & C4 & C1
+```
+
+### Repository Layout
+
+```text
+protect/   PGD shield engine (SD 1.5 VAE encoder, junk targets, EoT loop, perceptual shaping)
+eval/      Differentiable JPEG codec_layer + EoT augmentations, evaluation harness, plots
+demo/      Shield Studio (Gradio): upload photo -> Protect -> download full-resolution PNG
+scripts/   run_protect.py (batch shield + metrics), edit_check.py (SD img2img ground truth)
+configs/   default.yaml (shared eval config), baseline.json + codec_eot.json (ProtectConfig)
+tests/     pytest suite for all modules (mock/toy encoders, zero downloads required)
+```
+
+### Locked Interfaces
+
+```python
+from protect import protect            # x: (B,3,H,W) or (3,H,W) float in [0,1]; H, W multiples of 8
+from eval import codec_layer, bind_protect, evaluate
+
+x_prot = protect(x, eps=8/255, codec=codec_layer)   # same shape/device, |x_prot - x|_inf <= eps
+y = codec_layer(x, quality=None)                    # None: random JPEG q in [30, 95] + EoT; q: deterministic JPEG
+results = evaluate(bind_protect(protect, 8/255, codec_layer), dataset)
+```
+
+- **Graceful Decoupling:** `protect.load_codec()` defaults to `eval.codec:codec_layer` and falls back to `identity_codec` if `eval` is not importable. `protect()` itself defaults to `identity_codec`.
+- **Device Transparency:** Execution automatically follows `x.device` (CUDA or CPU), loading the SD 1.5 VAE onto the matching device.
+
+---
+
+## 5. The Protection Engine
+
+`protect()` runs Projected Gradient Descent (PGD). Each iteration nudges pixels within an $L_\infty$ budget so the VAE latent of the **compressed and augmented** image converges toward a flat-gray junk target latent.
+
+```mermaid
+flowchart LR
+    X["Photo x"] --> ADD(("x + δ"))
+    D0["δ: Random Start<br/>Within Budget"] --> ADD
+    ADD --> COD["codec_layer<br/>Crop · Rescale · Shift · Blur · Noise<br/>+ Differentiable JPEG q ∈ [30, 95]"]
+    COD --> ENC["SD 1.5 VAE Encoder"]
+    ENC --> Z["Latent z"]
+    T["Junk Target Latent<br/>(Flat Gray)"] --> L
+    Z --> L["Loss = ‖z − z_target‖²"]
+    L --> G["∇δ Loss<br/>(Averaged Over EoT Samples)"]
+    G --> S["Step: δ ← δ − α·sign(∇)<br/>luma_only → Uniform R, G, B Step"]
+    S --> P["Project: |δ| ≤ Per-Pixel Budget<br/>texture_mask → Low Budget on Smooth Skin/Sky"]
+    P -- "Repeat 200×<br/>(Cosine Step Decay)" --> ADD
+    P --> OUT["Protected x + δ"]
+
+    style COD fill:#d97706,color:#fff,stroke:#b45309
+    style ENC fill:#6d28d9,color:#fff,stroke:#5b21b6
+    style OUT fill:#1d4ed8,color:#fff,stroke:#1e3a8a
+```
+
+### Key `ProtectConfig` Parameters
+
+Full parameter reference is available in [protect/README.md](protect/README.md).
+
+| Option | Default | Function |
+|---|---|---|
+| `eps` | `8/255` | Maximum per-pixel perturbation ($L_\infty$ budget). |
+| `iters` | `200` | Number of PGD optimization iterations. |
+| `mode` | `target` | `target` (pull toward junk latent), `shift` (push away from original), or `hybrid`. |
+| `quality_range` | `null` | `null` delegates all EoT to `codec_layer`; a range applies fixed-quality JPEG per step. |
+| `texture_mask` | `0` | Concentrates perturbation in high-texture regions, keeping smooth skin and sky clean. |
+| `luma_only` | `false` | Perturbs luminance only, eliminating visible chroma blotches. |
+
+> When `codec_layer` is active and `quality_range` is unset, `codec_layer` owns all augmentation and `protect()` disables its internal `resize_range`/`max_shift` to prevent double-warping gradients.
+
+---
+
+## 6. Shield Studio — Accessibility & Efficiency
+
+Real creators upload high-resolution photos, not $512\text{ px}$ thumbnails. **Shield Studio** (`demo/app.py`) pairs resource efficiency with straightforward usability:
+
+- **Resolution-Decoupled Efficiency:** Optimizes $\delta$ at the working resolution used by generative editors ($\le 512\text{ px}$), then bicubically upscales and clamps $\delta$ onto the full-resolution original—minimizing VRAM usage and compute time while preserving 1080p/4K sharpness.
+- **Accessible Design:** Two plain-language presets (**Invisible** vs. **Maximum**), automatic EXIF orientation correction, live progress bar updates per iteration, and one-click lossless PNG download.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Creator
+    participant UI as Shield Studio (Gradio)
+    participant D as demo/app.py
+    participant P as protect() on GPU
+
+    U->>UI: Upload photo (e.g. 1920x1080), select mode, click Protect
+    UI->>D: protect_image(photo, mode)
+    D->>D: Correct EXIF rotation, downscale to working size (<= 512 px)
+    D->>P: protect(x_small, eps, codec_layer, mode options)
+    loop 200 iterations
+        P-->>UI: Progress callback updates bar
+    end
+    P->>D: Return x_small + δ
+    D->>D: Bicubically upscale δ to 1920x1080, clamp to ±eps
+    D->>D: Add δ to original photo, round to 8-bit
+    D->>UI: Render preview + lossless PNG download
+    UI->>U: Display preview and download button
+```
+
+| Mode | Budget ($\epsilon$) | Perceptual Shaping | Visual Appearance |
+|---|---|---|---|
+| **Invisible** (default) | `4/255` | Luminance only + texture mask `0.8` | No visible artifacts at 100% zoom. |
+| **Maximum** | `8/255` | None | Strongest disruption; visible camouflage-like texture. |
+
+---
+
+## 7. Testing & Evaluation Harness
+
+Validation is structured across three tiers:
+
+1. **Unit & Contract Tests (`pytest tests -q`):** Fast, offline verification of tensor shapes, $L_\infty$ bounds, codec gradients, and harness wiring using mock/toy encoders (no model downloads).
+2. **Compression Survival Benchmark (`python -m eval.run`):** Shields a dataset, writes real 8-bit files, subjects both originals and protected copies to real-world social-media degradations, and compares retention against a random-noise baseline at the same $\epsilon$.
+3. **Ground-Truth Edit Check (`scripts/edit_check.py`):** Runs actual Stable Diffusion 1.5 `img2img` edits on originals versus protected images.
+
+```mermaid
+flowchart LR
+    DS[("Dataset<br/>data/images or Synthetic")] --> PF["protect_fn<br/>bind_protect(protect, eps, codec)"]
+    DS --> Q0["8-bit Original"]
+    PF --> Q1["8-bit Protected"]
+
+    Q0 & Q1 --> IMP["Imperceptibility<br/>PSNR · SSIM · LPIPS · L∞ · File Size"]
+
+    Q0 & Q1 --> ATK{"Real-World Attack Suite T"}
+    ATK --> J["JPEG q30–95"]
+    ATK --> W["WebP"]
+    ATK --> R["Rescale · Crop"]
+    ATK --> BL["Blur"]
+    ATK --> RU["Re-Upload Chains"]
+    ATK --> DP["Diffusion Purifier<br/>(Optional)"]
+
+    J & W & R & BL & RU & DP --> EN["Encoders<br/>SD-VAE · CLIP · Toy"]
+    EN --> RET["Retention =<br/>dist(after T) / dist(no attack)"]
+    RET --> OUT["results.json<br/>+ Survival Plots"]
+    IMP --> OUT
+
+    BASE["Random-Noise Baseline<br/>(Same eps)"] -.-> PF
+```
+
+A valid shield must outperform the random-noise baseline at the same $\epsilon$. In the smoke test (`--synthetic 2 --encoders toy`), retention after JPEG q30–95 is **~1.0** for `protect` compared to **0.67–0.96** for random noise.
+
+---
+
+## 8. Visibility vs. Protection Trade-Off
+
+Measured on a $1920 \times 1080$ portrait (200 iterations, `codec_layer` in the loop). *Pull toward junk* measures how far the editor's view of the photo (downscaled to $512\text{ px}$, then compressed at JPEG-75) shifts toward the junk target latent.
+
+| Setting | PSNR ($\uparrow$) | SSIM ($\uparrow$) | Pull Toward Junk ($\uparrow$) | Visible at 100% Zoom? |
+|---|---|---|---|---|
+| `eps 8` (Maximum) | ~32 dB | ~0.80 | ~36% | Yes — camouflage-like pattern |
+| `eps 8` + luma + texture mask | 37.9 dB | 0.971 | 18.5% | Slight — faint patches on smooth skin |
+| **`eps 4` + luma + texture mask (Invisible)** | **43.8 dB** | **0.991** | **12.2%** | **No** |
+
+```mermaid
+quadrantChart
+    title Visibility vs. Protection Trade-Off
+    x-axis Less Visible --> More Visible
+    y-axis Weaker Protection --> Stronger Protection
+    quadrant-1 Strong but Visible
+    quadrant-2 Ideal Target Zone
+    quadrant-3 Invisible but Weaker
+    quadrant-4 Ineffective
+    Maximum (eps 8): [0.85, 0.85]
+    eps 8 + Luma + Mask: [0.45, 0.45]
+    Invisible (eps 4): [0.12, 0.30]
+```
+
+The pull metric serves as a fast optimization proxy; ground truth is whether a real Stable Diffusion `img2img` edit fails (`scripts/edit_check.py`).
+
+---
+
+## 9. Security & Responsible Implementation
+
+- **Local-First Privacy:** All perturbation and evaluation runs locally on the user's GPU or CPU. Personal photos are never transmitted to external APIs or stored on third-party servers.
+- **Strictly Bounded Modifications:** Perturbations are hard-clamped to $[-\epsilon, +\epsilon]$ in $L_\infty$ norm and quantized to valid 8-bit image ranges prior to export.
+- **Transparent Security Boundaries:** Synth-ID is a defensive disruption layer, not an absolute cryptographic guarantee. Trade-offs between invisibility and protection strength, along with known codec precision discrepancies, are documented openly so users can make informed decisions.
+
+---
+
+## 10. Setup & Hardware Benchmarks
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate      Linux/macOS: source .venv/bin/activate
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
 
-# 1) PyTorch first (RTX 50xx needs a CUDA 12.8+ build)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-# CPU only: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# 1) Install PyTorch + torchvision for your platform (RTX 50xx requires CUDA 12.8+)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130   # CUDA 13.0
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu   # CPU only
 
-# 2) Everything else, plus ffmpeg + ffprobe on PATH for video and audio
+# 2) Install remaining dependencies
 pip install -r requirements.txt
 
-# 3) Check the GPU is visible
+# 3) Verify GPU availability (otherwise runs on CPU)
 python -c "import torch; print(torch.cuda.is_available())"
 ```
 
-> **Tip:** if `transformers` refuses to import because of `huggingface-hub`, run `pip install "huggingface-hub>=1.3,<2"`.
+Model weights download automatically from Hugging Face on first use: SD 1.5 VAE (~335 MB) for `protect`, and optionally `sd-vae-ft-mse`/CLIP for evaluation and full SD 1.5 (~4 GB) for `img2img` ground-truth checks.
 
-### Use it
+| Hardware | $256 \times 256$, 200 Iters | $512 \times 512$, 200 Iters |
+|---|---|---|
+| RTX 5050 Laptop GPU | ~15 s | ~60 s |
+| CPU | ~4 min | ~15–20 min |
+
+---
+
+## 11. Commands
 
 ```bash
-# 🛡️ Protect: writes photo.protected.jpg, clip.protected.mp4, ...
-python -m synthid protect photo.jpg clip.mp4 voice.mp3 --owner "your name"
+# Shield Studio: upload a photo, protect it, download it -> http://127.0.0.1:7860
+python demo/app.py [--port 7860] [--share]
 
-# 🔍 Verify: blind, no original needed
-python -m synthid verify photo.protected.jpg some_reupload.png
+# Unit tests (fast, offline, no model downloads)
+python -m pytest tests -q
 
-# 🗄️ Encrypted verification records
-python -m synthid records list
-python -m synthid records delete --owner "your name"
+# Batch protect a folder of images + log eps vs. disruption vs. visibility (outputs in runs/)
+python scripts/run_protect.py --input data/images --out runs/baseline --config configs/baseline.json --codec identity --eps 4 8 12
+python scripts/run_protect.py --input data/images --out runs/codec --config configs/codec_eot.json
 
-# 🧠 Attack several AI encoders at once (better transfer to unseen models)
-python -m synthid protect photo.jpg --owner "your name" --ensemble sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5
+# Survival benchmark: protect -> real attacks -> retention metrics + plots (outputs in results/latest/)
+python -m eval.run --synthetic 2 --protect protect:protect --encoders toy   # end-to-end smoke test
+python -m eval.run --data data/images --protect protect:protect             # real run (+ random-noise baseline)
+python -m eval.run --data data/images --protect protect:protect --diffusion-purifier --editor
 
-# 🔑 Key for the browser page, so verify attributes its marks to you
-python -m synthid key
-```
-
-### Or click
-
-| Interface | Command | What you get |
-|---|---|---|
-| **Protect app** | `python demo/app.py [--share]` | Upload → **Protect** → download, at http://127.0.0.1:7860 |
-| **Lab** | `python demo/lab.py` | Metrics, attacks, survival curves, AI-edit test, verify |
-| **Browser only** | open `web/protect.html` | No install. Photos in any browser; H.264/HEVC video in Chrome/Edge via WebCodecs |
-
-> The browser version adds the owner watermark only (the AI-disruption layer and the audio watermark need the Python pipeline). It keeps the original resolution, format, frame rate, rotation and audio. Browser H.264 encoders need ~1.5× the source bitrate to match quality, so browser-protected video is ~30–45 % larger; the Python/x264 path stays within 2–5 %.
-
-Without PyTorch the pipeline still runs end to end in **watermark-only** mode and says so.
-
----
-
-## 💡 How it works
-
-```mermaid
-flowchart LR
-    IN["📥 Photo · video · voice"] --> R["🧭 Router<br/>sniff content"]
-    R --> M["🎭 Perceptual mask<br/>where change hides"]
-    M --> W["🔖 Owner-ID watermark<br/>error-corrected"]
-    W --> D["🧪 AI disruption<br/>PGD, codec in the loop"]
-    D --> OUT["📤 Protected file<br/>same format & resolution"]
-    OUT --> V["🗄️ Encrypted record<br/>AES-256-GCM"]
-
-    OUT --> UP["🌐 Upload · re-encode<br/>resize · crop"]
-    UP --> AI["🤖 AI editor / cloner"] --> JUNK["❌ Junk output"]
-    UP --> VER["🔍 verify"] --> OWN["✅ Owner recovered"]
-
-    style W fill:#0ea5e9,color:#fff,stroke:#0369a1
-    style D fill:#8b5cf6,color:#fff,stroke:#6d28d9
-    style JUNK fill:#dc2626,color:#fff,stroke:#991b1b
-    style OWN fill:#16a34a,color:#fff,stroke:#166534
-```
-
-The watermark goes in first; PGD then runs on the watermarked pixels. Both share one hard total L∞ cap per pixel: by default **10/255 = 3 watermark + 7 disruption**.
-
----
-
-## 🧩 Pipeline stages
-
-| # | Stage | Code | What it does |
-|---|---|---|---|
-| 1 | **Input & routing** | `synthid/router.py` | Sniffs content, not the extension: image / video / audio, plus container and codec |
-| 2 | **Preprocessing** | `synthid/media_io.py`, `synthid/masks.py` | Images whole (PGD in 512 px tiles); video one GOP at a time through ffmpeg pipes; audio in 3 s windows. Masks: luma texture + chroma + brightness for pixels, smoothed host spectral envelope for audio |
-| 3 | **AI disruption** | `synthid/disrupt.py` → `protect/` + `eval/codec.py` | See below |
-| 3 | **Redundancy** | `synthid/payload.py`, `wm_image.py`, `wm_audio.py` | 32-bit owner tag + CRC-16 → rate-½ K=7 convolutional code (108 bits), soft Viterbi decoding |
-| 4 | **Embedding** | `synthid/pipeline.py` | Watermark, then PGD, inside the total L∞ cap. JPEG sources are re-encoded on their **own quantisation tables**. Video carries the same owner ID in frames *and* audio (**cross-modal binding**) |
-| 5 | **Output & storage** | `synthid/pipeline.py`, `synthid/vault.py` | Writes only the protected file (no sidecar), self-verifies it, stores a ~500-byte encrypted record. Scratch files live in an auto-deleted temp dir |
-
-<details>
-<summary><b>🧪 AI disruption per medium</b></summary>
-
-| Medium | Method |
-|---|---|
-| 🖼️ **Image** | PGD toward a junk VAE latent; per-pixel budget `eps × mask`; low-frequency gradient smoothing; rate penalty; differentiable JPEG `CodecLayer` with EoT augmentations in the loop |
-| 🎞️ **Video** | PGD on each GOP's I-frame, projected to luma and reused across the GOP: temporally consistent, strongest on I-frames |
-| 🎙️ **Voice** | PGD against an ECAPA speaker encoder, 1–4 kHz only, below the host envelope, through a phone-band / μ-law / noise codec proxy (needs `speechbrain`) |
-
-</details>
-
-<details>
-<summary><b>🔖 Watermark per medium</b></summary>
-
-| Medium | Method |
-|---|---|
-| 🖼️ **Image / video** | Keyed 128 px tile of 4 px cells (mid-frequency), repeated over the frame; sync pattern recovers crop offsets; blind resize estimation |
-| 🎙️ **Audio** | Band-limited spread spectrum at 1–3.5 kHz, shaped by the host so it sits 18 dB under it in every time-frequency cell |
-
-</details>
-
-<details>
-<summary><b>🗄️ What the encrypted record holds</b></summary>
-
-`{owner, owner_tag, file sha256, key id, seed, retention}`, encrypted with AES-256-GCM. No pixels, no audio. Stored in `~/.synthid` (or `$SYNTHID_HOME`). Records expire after `retention_days` and can be deleted on demand. `--delete-original` removes each input once it is protected.
-
-</details>
-
----
-
-## 🔍 Verification
-
-Verification is **blind**: it needs the watermark key, never the original file. The key is derived from the vault's master key, or set directly with `SYNTHID_WM_KEY` (hex) to share only verification rights.
-
-```mermaid
-flowchart LR
-    F["❓ Suspect file"] --> S["Find sync pattern<br/>crop offset · scale"]
-    S --> E["Extract soft bits"]
-    E --> VIT["Viterbi decode<br/>+ CRC-16 check"]
-    VIT --> OK{"Valid?"}
-    OK -- yes --> O["✅ owner_tag<br/>+ record lookup"]
-    OK -- no --> N["⬜ No watermark"]
-```
-
-For **video**, it reports whether frames and audio carry the same owner (`match`), or only one of them: a sign of a face or voice swap.
-
-`verify` also reads marks made by **`web/protect.html`**. Its `scheme` field says which kind it found:
-- **`python`:** made by the Python pipeline.
-- **`browser`:** made in the page with your key from `python -m synthid key`.
-- **`browser-demo`:** made in the page with its public demo key. That shows the file passed through Synth-ID, but anyone can make this mark, so it isn't proof of ownership.
-
-The page's pattern layout comes from a 32-bit seed, so its marks are easier to forge than Python marks.
-
----
-
-## 📊 Measured results
-
-CPU, watermark layer at 3/255. Content: matplotlib's Grace Hopper photo (512×600), flite TTS speech (25 s), and a 12 s 640×480 pan over the photo with that speech as its AAC track.
-
-| Medium | Imperceptibility · size | ✅ Owner ID survives | ❌ Fails |
-|---|---|---|---|
-| 🖼️ **Image** | PSNR 41.8 dB · SSIM 0.984 · **+1.9 %** size · L∞ 3 | JPEG Q30 · WebP Q50/60 · rescale 0.5/0.75 · 3-hop re-upload (resize 0.8 → 0.9, Q85/80/70) · 64 % crop + JPEG · blur σ 1 · screenshot rescale · with a 5/255 PGD-sized perturbation on top | crop to 256×300 px at 3/255 (passes at 4/255) |
-| 🖼️ **Large photo** (1536×1800) | PSNR 42.6 dB · +0.6 % (JPEG) / +3.6 % (PNG) | native size, and downscaled to 0.7 / 0.5 / 0.25 + JPEG Q75 (phone photo → social size) | — |
-| 🎙️ **Voice** | SNR 41 dB · **+0 %** size | MP3 32/64/128k · AAC 96k · Opus 32k · Opus 16k VoIP · 8 kHz phone band · 7–8 s cut · resampling | very short clips (< ~5 s) on quiet hosts |
-| 🎞️ **Video** | PSNR 41.7 dB · **+3.6 %** size | H.264 CRF 28/32 · HEVC CRF 30 · VP9 200 kbps · half-res + CRF 26 · 75 % crop + 15 fps · WhatsApp-like 426 px / 250 kbps · audio/video swap detected | frames at CRF 35 (≈100 kbps); the audio track still identifies the owner |
-
-**No false positives** on any unprotected image, clip or recording.
-
-> **Not measured here:** AI-disruption strength. It needs PyTorch and the SD VAE on a GPU. `tests/test_disrupt.py` and `tests/test_protect.py` cover it with mock encoders. For edit grids and survival curves, run `scripts/edit_check.py` and `python -m eval.run --protect protect:protect` on a GPU.
-
----
-
-## ⚙️ Settings
-
-All in `configs/default.yaml`, `synthid:` section.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `eps_255` | `10` | Total L∞ budget per pixel, in /255 |
-| `wm_strength_255` | `3` | Watermark share of the budget; PGD gets the rest |
-| `disrupt` | `auto` | `auto`: PGD for images when torch is installed, for video only with CUDA · `on` · `off` |
-| `preset` | `pipeline` | `configs/protect/<preset>.json`: `pipeline` (GPU) · `fast` (CPU) · `codec_eot` · `baseline` |
-| `ensemble` | `null` | Encoders attacked jointly, e.g. `sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5` (see `protect/ensemble.py`); `null` = SD VAE only |
-| `video_crf` | `18` | x264/x265 quality for protected video |
-| `video_min_bpp` | `0.03` | Bitrate floor so the mark survives |
-| `retention_days` | `365` | Record expiry |
-| `delete_original` | `false` | Remove inputs after protecting |
-
-PGD presets keep the protection engine's loss choices and leave JPEG quality to the codec layer, so its full EoT chain runs.
-
-> 💻 **CPU-only machines:** with `disrupt: auto`, the app runs PGD on every photo, which takes a very long time on CPU. Use `python -m synthid protect ... --disrupt off` (or `--preset fast`) there, and the full pipeline on a GPU.
-
----
-
-## 🗂️ Project layout
-
-```text
-synthid/   integration: router, masks, payload (ECC), wm_image, wm_audio, disrupt, pipeline, vault, cli
-protect/   PGD protector with per-pixel mask budget and rate penalty
-eval/      differentiable JPEG + EoT, real-codec attack suite, harness, plots
-demo/      app.py: one-button Protect app · lab.py: metrics / attacks / survival / AI edit / verify
-web/       protect.html: in-browser Protect (no install)
-scripts/   run_protect.py sweeps · edit_check.py SD img2img ground truth
-configs/   default.yaml (shared) + protect/*.json PGD presets
-tests/     test_synthid (no torch) · test_disrupt + test_protect (torch, mock encoders) · test_codec / eval / demo
-```
-
-More detail: [protect/README.md](protect/README.md) · [eval/README.md](eval/README.md)
-
----
-
-## 🧰 Development
-
-```bash
-python -m pytest tests/test_synthid.py -q     # core pipeline, no torch needed
-python -m pytest tests -q                     # everything (ffmpeg and CUDA tests skip when missing)
-
-python -m eval.run --synthetic 2 --protect protect:protect --encoders toy   # survival smoke test
-python -m eval.run --data data/images --protect protect:protect             # real run
+# Ground truth: SD 1.5 img2img on originals vs. protected images (GPU recommended)
 python scripts/edit_check.py --orig data/images --prot runs/codec/eps8 --out runs/codec/edits
 ```
 
-Put test images in `data/images/` (see `data/images/README.txt`).
+Place test images in `data/images/` (see `data/images/README.txt`).
 
 ---
 
-## ⚠️ Known limits
+## 12. Known Limitations & Roadmap
 
-- **Strength vs. visibility:** stronger survival needs a stronger, more visible signal.
-- **Disruption ages:** diffusion purification and new model versions erode the disruption layer, so it needs retraining over time.
-- **Not proof:** the owner-ID mark is more durable, but it is not cryptographic proof.
-- **Audio:** over-the-air playback and speed changes are not handled.
-- **Codec accuracy tests:** `test_forward_matches_real_jpeg[30|50|75]` and `test_evaluate_structure` currently fail: the differentiable JPEG differs from real JPEG by up to ~23/255 on a few pixels, while the average-accuracy checks pass.
+### Current Limitations
 
-Treat Synth-ID as one layer next to provenance metadata (C2PA), platform policy and legal safeguards.
+- **Visibility vs. Strength Trade-Off:** The **Invisible** mode offers noticeably lower latent disruption than **Maximum**; whether it consistently breaks real SD `img2img` edits across diverse prompts is still under verification.
+- **Codec Precision Tests:** `test_forward_matches_real_jpeg[30|50|75]`, `test_cuda_matches_cpu`, and `test_evaluate_structure` currently fail on PyTorch 2.14/2.15 (the differentiable JPEG differs from Pillow's real JPEG by up to ~23/255 on a few pixels, and CUDA vs. CPU outputs differ by up to 2/255). All other tests pass.
+- **Toy Encoder Scope:** Toy encoder runs validate pipeline wiring only; use `vae`/`clip` encoders and `edit_check.py` for empirical protection claims.
+
+### Roadmap (Full Dual-Defense Platform)
+
+- **Tamper-Proof Provenance Stamp:** Embed an invisible cryptographic watermark alongside the adversarial perturbation to verify authentic creator media.
+- **Voice & Video Shielding:** Extend EoT-based adversarial poisoning to 10-second voice clips (disrupting zero-shot voice cloners) and video frames.
+- **Live Fake-Media Detector:** Lightweight browser extension/overlay that analyzes live video-call streams in under a second, flagging swapped faces and cloned voices with region and timestamp highlights.
+
+Further documentation: [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md)
