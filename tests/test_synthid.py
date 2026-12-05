@@ -1,7 +1,6 @@
 """End-to-end tests of the integrated pipeline that need no torch / no model downloads.
 Run: python -m pytest tests/test_synthid.py -q   (ffmpeg tests skip if ffmpeg is missing)"""
 import io
-import json
 import subprocess
 
 import numpy as np
@@ -326,7 +325,6 @@ def psnr_np(a, b):
 
 @needs_ffmpeg
 def test_cli_roundtrip(tmp_path, monkeypatch):
-    import sys
     monkeypatch.setenv("SYNTHID_HOME", str(tmp_path / "vault"))
     src = tmp_path / "a.png"
     Image.fromarray(natural_image(256, 256, seed=6)).save(src)
