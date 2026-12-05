@@ -8,7 +8,7 @@ const video = document.getElementById("v");
 const canvas = document.getElementById("c");
 const g = canvas.getContext("2d");
 
-function status(s) {
+function reportStatus(s) {
   chrome.runtime.sendMessage({ target: "background", type: "status", status: s }).catch(() => {});
 }
 
@@ -32,7 +32,7 @@ function grabFrame() {
 }
 
 async function start({ streamId, server, fps }) {
-  await stop(false);
+  await stopCapture(false);
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } },
@@ -44,7 +44,7 @@ async function start({ streamId, server, fps }) {
       },
     });
   } catch (e) {
-    status("error");
+    reportStatus("error");
     return;
   }
 
@@ -54,13 +54,13 @@ async function start({ streamId, server, fps }) {
 
   ws = new WebSocket(server);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => status("connected");
-  ws.onerror = () => status("error");
-  ws.onclose = () => status("closed");
+  ws.onopen = () => reportStatus("connected");
+  ws.onerror = () => reportStatus("error");
+  ws.onclose = () => reportStatus("closed");
   ws.onmessage = (e) => {
     try {
       chrome.runtime.sendMessage({ target: "background", type: "event", data: JSON.parse(e.data) });
-    } catch (_) {}
+    } catch (_) { /* a malformed message is dropped; the next one replaces it */ }
   };
 
   // 16 kHz mono PCM for the voice model, via an AudioWorklet.
@@ -78,11 +78,11 @@ async function start({ streamId, server, fps }) {
   timer = setInterval(grabFrame, 1000 / fps);
 }
 
-async function stop(notify = true) {
+async function stopCapture(notify = true) {
   if (timer) clearInterval(timer);
   timer = null;
   if (ws) {
-    try { ws.send(JSON.stringify({ type: "stop" })); } catch (_) {}
+    try { ws.send(JSON.stringify({ type: "stop" })); } catch (_) { /* socket already closing */ }
     ws.onclose = null;
     ws.close();
   }
@@ -92,11 +92,11 @@ async function stop(notify = true) {
   video.srcObject = null;
   for (const ctx of [captureCtx, playCtx]) if (ctx) await ctx.close().catch(() => {});
   captureCtx = playCtx = null;
-  if (notify) status("stopped");
+  if (notify) reportStatus("stopped");
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.target !== "offscreen") return;
   if (msg.type === "start") start(msg);
-  else if (msg.type === "stop") stop();
+  else if (msg.type === "stop") stopCapture();
 });

@@ -35,7 +35,7 @@ async function start(tab) {
   chrome.runtime.sendMessage({ target: "offscreen", type: "start", streamId, server: SERVER, fps: FPS });
 }
 
-async function stop() {
+async function stopCapture() {
   const tabId = await getActive();
   chrome.runtime.sendMessage({ target: "offscreen", type: "stop" }).catch(() => {});
   if (tabId !== null) {
@@ -50,14 +50,14 @@ async function toggle(tab) {
   if (!tab) return;
   const active = await getActive();
   if (active !== null) {
-    await stop();
+    await stopCapture();
     if (active === tab.id) return;
   }
   try {
     await start(tab);
   } catch (e) {
     console.warn("Synth-ID: could not start", e);
-    await stop();
+    await stopCapture();
   }
 }
 
@@ -77,11 +77,11 @@ chrome.runtime.onMessage.addListener((msg) => {
       chrome.action.setBadgeBackgroundColor({ color: colors[msg.data.level] || "#16a34a", tabId });
     } else if (msg.type === "status") {
       chrome.tabs.sendMessage(tabId, { type: "synthid-status", status: msg.status }).catch(() => {});
-      if (msg.status === "closed" || msg.status === "error") stop();
+      if (msg.status === "closed" || msg.status === "error") stopCapture();
     }
   });
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  if ((await getActive()) === tabId) stop();
+  if ((await getActive()) === tabId) stopCapture();
 });
