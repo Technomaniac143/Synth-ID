@@ -20,7 +20,7 @@ matplotlib>=3.8
 
 # apps
 gradio>=5.0
-fastapi>=0.115
+fastapi>=0.162.5
 uvicorn>=0.30
 opencv-python-headless>=4.9,<5   # 5.x drops the Haar face cascade the live detector uses
 onnxruntime>=1.18
