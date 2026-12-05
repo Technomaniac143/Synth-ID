@@ -14,7 +14,7 @@ cryptography>=42.0
 diffusers>=0.30
 transformers>=4.44
 accelerate>=0.33
-safetensors>=0.4.3
+safetensors>=0.8.0
 lpips>=0.1.4
 matplotlib>=3.8
 
