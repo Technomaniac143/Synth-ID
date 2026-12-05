@@ -35,7 +35,7 @@ jobs:
       - run: pip install "bandit[toml]>=1.7.9" "pip-audit>=2.7"
       - name: Bandit (fail on medium or high)
         run: bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
-      - name: Known-vulnerable dependencies (report only: new advisories must not block unrelated work)
+      - name: "Known-vulnerable dependencies (report only, so new advisories do not block unrelated work)"
         run: pip-audit -r requirements.txt --progress-spinner off
         continue-on-error: true
 
