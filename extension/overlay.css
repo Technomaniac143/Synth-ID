@@ -1,0 +1,33 @@
+.sid-panel {
+  position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 264px;
+  background: rgba(17, 24, 39, 0.94); color: #f9fafb; border-radius: 12px; padding: 10px 12px;
+  font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,.35);
+}
+.sid-head { display: flex; align-items: center; gap: 8px; }
+.sid-badge { flex: 1; font-weight: 700; font-size: 14px; padding: 6px 10px; border-radius: 8px; }
+.sid-badge.sid-green { background: #15803d; }
+.sid-badge.sid-amber { background: #b45309; }
+.sid-badge.sid-red { background: #b91c1c; animation: sid-pulse 1s ease-in-out infinite; }
+@keyframes sid-pulse { 50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, .45); } }
+.sid-close { background: none; border: 0; color: #9ca3af; font-size: 18px; cursor: pointer; }
+.sid-scores { margin: 8px 0 4px; color: #d1d5db; white-space: pre-wrap; }
+.sid-bars { display: block; width: 240px; height: 36px; background: rgba(255,255,255,.06); border-radius: 4px; }
+.sid-segs { margin-top: 6px; }
+.sid-segs-title, .sid-heat-title { color: #9ca3af; margin-bottom: 2px; }
+.sid-seg { font-variant-numeric: tabular-nums; }
+.sid-seg.sid-red { color: #fca5a5; }
+.sid-seg.sid-amber { color: #fcd34d; }
+.sid-heat-item { margin-top: 6px; }
+.sid-grid { display: grid; width: 72px; height: 72px; gap: 1px; background: #374151; border-radius: 3px; overflow: hidden; }
+.sid-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 6px; }
+.sid-note { color: #9ca3af; font-size: 11px; }
+.sid-export { background: #374151; color: #f9fafb; border: 0; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+.sid-faces { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; }
+.sid-face { position: absolute; border: 2px solid; border-radius: 6px; box-sizing: border-box; }
+.sid-face.sid-green { border-color: #22c55e; }
+.sid-face.sid-amber { border-color: #f59e0b; }
+.sid-face.sid-red { border-color: #ef4444; }
+.sid-face-tag {
+  position: absolute; top: -20px; left: -2px; background: rgba(17,24,39,.9); color: #fff;
+  font: 11px system-ui, sans-serif; padding: 1px 6px; border-radius: 4px; white-space: nowrap;
+}

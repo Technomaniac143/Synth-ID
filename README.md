@@ -55,7 +55,7 @@ flowchart TB
 
     subgraph L2["Layer 2: Live Fake-Media Detector (Real-Time Call Defense)"]
         direction LR
-        D1["Browser Extension Overlay<br/>Sub-Second Face & Voice Alerts<br/>Status: Roadmap"]
+        D1["Browser Extension Overlay<br/>Per-Second Face & Voice Alerts<br/>Status: Implemented (MVP)"]
     end
 
     U1["Creator publishes media"] --> L1
@@ -66,7 +66,7 @@ flowchart TB
     style P1 fill:#1e40af,color:#fff,stroke:#1e3a8a
     style P2 fill:#1e40af,color:#fff,stroke:#1e3a8a
     style P3 fill:#475569,color:#fff,stroke:#334155
-    style D1 fill:#475569,color:#fff,stroke:#334155
+    style D1 fill:#1e40af,color:#fff,stroke:#1e3a8a
 ```
 
 | Platform Component | Role in Dual-Defense Scenario | Current Status |
@@ -74,7 +74,7 @@ flowchart TB
 | **Proactive Image Shield** | Poisons creator photos before posting so AI editors produce distorted junk, even after platform re-compression. | **Implemented** (`protect/`, `eval/`, `demo/app.py`) |
 | **Compression Survival Benchmark** | Proves the shield outperforms random noise after JPEG, WebP, rescaling, cropping, blur, and re-upload chains. | **Implemented** (`eval/`, `scripts/edit_check.py`) |
 | **Voice/Video Shield & Tamper-Proof Stamp** | Extends adversarial poisoning to 10-second voice clips, video frames, and cryptographic provenance stamps. | **Roadmap** |
-| **Live Call Deepfake Detector** | Browser-side tool that flags swapped faces and cloned voices within a second, highlighting suspicious regions and timestamps. | **Roadmap** |
+| **Live Call Deepfake Detector** | Chrome extension + local service that scores face and voice every second during browser calls, alerts green/amber/red, and highlights suspicious timestamps and face regions. Nothing is recorded. | **Implemented (MVP)** (`detect/`, `extension/`; see [detect/README.md](detect/README.md)) |
 
 ---
 
@@ -383,6 +383,15 @@ python scripts/edit_check.py --orig data/images --prot runs/codec/eps8 --out run
 
 Place test images in `data/images/` (see `data/images/README.txt`).
 
+```bash
+# Live Fake-Media Detector (full setup and model downloads: detect/README.md)
+python -m detect                                              # local service on ws://127.0.0.1:8765/ws
+python scripts/run_detect_file.py clip.mp4 --raw              # offline per-second timeline for a recorded clip
+python scripts/stream_clip_to_detector.py clip.mp4            # stream a clip to the service like a live call
+python -m pytest tests/test_detect.py -q                      # detector tests (stub models, no downloads)
+# then load extension/ in chrome://extensions (Developer mode -> Load unpacked) and click it on a call tab
+```
+
 ---
 
 ## 12. Known Limitations & Roadmap
@@ -397,6 +406,6 @@ Place test images in `data/images/` (see `data/images/README.txt`).
 
 - **Tamper-Proof Provenance Stamp:** Embed an invisible cryptographic watermark alongside the adversarial perturbation to verify authentic creator media.
 - **Voice & Video Shielding:** Extend EoT-based adversarial poisoning to 10-second voice clips (disrupting zero-shot voice cloners) and video frames.
-- **Live Fake-Media Detector:** Lightweight browser extension/overlay that analyzes live video-call streams in under a second, flagging swapped faces and cloned voices with region and timestamp highlights.
+- **Live Detector Hardening:** The MVP (`detect/`, `extension/`) alerts within ~2-3 s of a face swap in tests. Next: fine-tune both models on call-compressed audio/video, a stronger face detector than Haar, a faster first-stage voice model, and verify the cloned-voice branch end to end.
 
-Further documentation: [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md)
+Further documentation: [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md) | [detect/README.md](detect/README.md)
