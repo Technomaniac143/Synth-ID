@@ -20,6 +20,8 @@ Synth-ID is a hackathon prototype and has not been audited.
 | Shell injection through file names | ffmpeg runs with a fixed argument list, never through a shell; the binary is resolved to a full path | `synthid/media_io.py` |
 | Internal errors shown to users | The Gradio UI shows the error type only and logs details locally; uploads capped at 500 MB; a warning is printed before `--share` or a non-local host | `demo/app.py` |
 | The static web tool leaks files | `web/protect.html` runs with `connect-src 'none'`: it cannot send anything anywhere; no third-party fonts or scripts | `web/protect.html` |
+| Script injected into the web tool (e.g. by a hosting page or extension) | The CSP has no `'unsafe-inline'`: it allows only the page's own script and stylesheet by SHA-256, so anything else is refused | `scripts/csp_hashes.py`, `tests/test_csp.py` |
+| A moved or compromised GitHub Action tag changes CI | Every action is pinned to a full commit SHA; Dependabot proposes updates as reviewable PRs; checkout does not persist credentials | `.github/workflows/`, `.github/dependabot.yml` |
 
 ## Privacy
 
@@ -28,5 +30,7 @@ Synth-ID is a hackathon prototype and has not been audited.
 
 ## Checks in CI
 
-- `bandit` (fails on medium or high), `pip-audit` on `requirements.txt`, and ruff's `S` (security) rules.
+- `bandit` (fails on medium or high), `pip-audit` on `requirements.txt` and `npm audit` (both block the build), and ruff's `S` (security) rules.
+- CodeQL `security-extended` queries for Python, JavaScript and the workflows themselves, on every push and weekly.
+- Dependabot: weekly update PRs for GitHub Actions, pip and npm dependencies.
 - Accepted findings: subprocess calls with fixed argv (B603) and `random` for augmentation (B311), never for secrets.
