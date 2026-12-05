@@ -13,6 +13,7 @@ LEVELS = ("green", "amber", "red")
 
 @dataclass
 class Fuser:
+    """Fuse voice and face scores: weighted mean, EMA smoothing, and hysteresis on the alert level."""
     w_audio: float = 0.5
     w_video: float = 0.5
     alpha: float = 0.5

@@ -352,7 +352,9 @@ def test_web_rng_and_tags_match_the_page():
 def test_verify_reads_browser_marks(tmp_path, vault):
     img = natural_image()
     Image.fromarray(img).save(tmp_path / "src.png")
-    protect_file(tmp_path / "src.png", "Alice", tmp_path / "py.png", vault=vault)        # "Alice" known to the vault
+    # watermark-only (no model download): this test is about reading marks, not disruption
+    protect_file(tmp_path / "src.png", "Alice", tmp_path / "py.png", vault=vault,        # "Alice" known to the vault
+                 settings=Settings(disrupt="off", voice_disrupt="off"), cfg={})
     for wk, scheme in ((wm_image.WebKey(vault.wm_key.hex()), "browser"), (wm_image.DEMO_WEB_KEY, "browser-demo")):
         marked = wm_image.embed(img, wm_image.web_owner_tag(wk, "Alice"), wk, 3.0)
         Image.fromarray(marked).save(tmp_path / "b.jpg", "JPEG", quality=70)

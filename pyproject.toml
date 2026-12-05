@@ -1,0 +1,65 @@
+[project]
+name = "synth-id"
+version = "0.3.0"
+description = "Proactive deepfake shield: adversarial protection that survives social-media compression, an owner-ID watermark, and a live fake-media detector."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+
+# ---------------------------------------------------------------- lint
+# One command: `ruff check . && ruff format --check .` (CI runs both; zero findings allowed).
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = [".venv", "results", "runs", "models", "data"]
+
+[tool.ruff.format]
+quote-style = "double"
+exclude = ["tests/test_synthid.py"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes: unused imports and names, undefined names
+    "I",        # import order
+    "B",        # bugbear: likely bugs
+    "UP",       # modern syntax for the target Python
+    "SIM",      # simpler equivalent code
+    "C90",      # cyclomatic complexity (limit below)
+    "S",        # bandit security rules
+]
+ignore = [
+    "E741",   # `l` and `I` are standard names in the codec maths (luma, identity)
+    "S101",   # assert is how pytest tests, and guards internal invariants
+    "S311",   # `random` drives augmentation, never secrets (those use `secrets`)
+    "S603",   # subprocess with a fixed argv list and no shell (ffmpeg); see SECURITY.md
+    "SIM108", # a ternary is not always clearer than if/else
+    "UP007", "UP045",  # module-level type aliases keep Optional/Union so they evaluate on Python 3.10
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "S", "B018", "E402", "E501", "F401", "B905", "SIM117", "I001", "UP", "B007", "B028"]
+"scripts/**" = ["D103"]
+"conftest.py" = ["D"]
+
+# ---------------------------------------------------------------- tests
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
+
+[tool.coverage.run]
+source = ["protect", "eval", "synthid", "detect"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = false
+
+# ---------------------------------------------------------------- security
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]
+skips = ["B101", "B311", "B404", "B603"]

@@ -1,7 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Runs fully offline: no network access at all (connect-src 'none'), files stay in the browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <title>Synth-ID Protect</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 /* VOICE work: a single-purpose tool, calm and certain
    IDEA a lab intake tray: hand the specimen in, it comes back sealed, same size, nothing else to fiddle with
@@ -77,7 +82,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <label>Owner name, embedded in the mark (optional)<input type="text" id="owner" placeholder="Your name or handle" maxlength="60"></label>
       <label>Watermark key (optional)<input type="password" id="wmkey" placeholder="From: python -m synthid key" autocomplete="off" spellcheck="false" maxlength="64"></label>
       <button class="pri" id="go" disabled>Protect</button>
-      <div class="bar" aria-hidden="true"><i id="prog"></i></div>
+      <div class="bar" id="bar" role="progressbar" aria-label="Protection progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="prog"></i></div>
       <div class="stage" id="stage" aria-live="polite">Choose a file to begin.</div>
       <div class="actions" id="after" hidden>
         <button class="pri" id="save">Save protected file</button>
@@ -266,7 +271,7 @@ const fmtBytes=b=>b<1048576?(b/1024).toFixed(0)+" KB":(b/1048576).toFixed(1)+" M
 function setFacts(rows){$("facts").innerHTML="";for(const[k,v]of rows){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=v;$("facts").append(dt,dd)}}
 function setView(kind,url,protectedTag){const v=$("view");v.querySelectorAll("img,video").forEach(e=>e.remove());$("drop").hidden=!!url;$("viewTag").hidden=!protectedTag;if(!url)return;
   const el=document.createElement(kind==="video"?"video":"img");el.src=url;if(kind==="video"){el.controls=true;el.muted=true;el.playsInline=true;el.preload="metadata"}else el.alt=protectedTag?"Protected photo":"Selected photo";v.prepend(el)}
-const onp=(f,msg)=>{$("prog").style.width=(100*f).toFixed(1)+"%";$("stage").textContent=msg;$("stage").className="stage"};
+const onp=(f,msg)=>{$("prog").style.width=(100*f).toFixed(1)+"%";$("bar").setAttribute("aria-valuenow",Math.round(100*f));$("stage").textContent=msg;$("stage").className="stage"};
 function reset(){file=null;result=null;urls.forEach(u=>URL.revokeObjectURL(u));urls=[];setView(null,null);$("fname").textContent="No file yet";setFacts([["Type","—"],["Resolution","—"],["Size","—"]]);$("go").disabled=true;$("go").hidden=false;$("after").hidden=true;onp(0,"Choose a file to begin.");$("pick").value=""}
 async function choose(f){if(!f)return;reset();const isV=/video|\.mp4$|\.mov$|\.m4v$/i.test(f.type+" "+f.name),isI=/image\/(jpeg|png|webp)/.test(f.type);
   if(!isV&&!isI){$("stage").textContent="That format isn't supported here. Use JPEG, PNG, WebP, MP4 or MOV.";$("stage").className="err";return}
@@ -294,3 +299,4 @@ const dz=$("drop");["dragenter","dragover"].forEach(t=>dz.addEventListener(t,e=>
 dz.addEventListener("drop",e=>choose(e.dataTransfer.files[0]));
 }
 </script>
+</html>

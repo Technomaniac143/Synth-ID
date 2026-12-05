@@ -8,6 +8,7 @@ Privacy contract (tested in tests/test_detect.py):
 
 from __future__ import annotations
 
+import logging
 import time
 import warnings
 from collections import deque
@@ -20,6 +21,8 @@ from .config import resolve
 from .fusion import Fuser
 from .stream import AudioRing, FrameQueue
 from .video import HaarFaceDetector, IouTracker, OnnxFaceModel, VideoDetector
+
+log = logging.getLogger(__name__)
 
 
 def build_detectors(cfg: dict) -> tuple[AudioDetector, VideoDetector]:
@@ -49,6 +52,7 @@ def build_detectors(cfg: dict) -> tuple[AudioDetector, VideoDetector]:
 
 
 class Session:
+    """One live call: buffers audio and frames in RAM and turns them into a verdict per tick."""
     def __init__(self, cfg: dict, audio: AudioDetector, video: VideoDetector, clock=time.monotonic,
                  background_heatmaps: bool = False):
         a, v = cfg["audio"], cfg["video"]
@@ -119,8 +123,8 @@ class Session:
             tid, t_done = self._heat_job_meta
             try:
                 self._heat[tid] = (self._heat_job.result(), t_done)
-            except Exception:
-                pass
+            except Exception:  # a failed heatmap only loses the overlay; the verdict is unaffected
+                log.debug("heatmap job failed", exc_info=True)
             self._heat_job = None
         now = self.clock()
         for f in faces:

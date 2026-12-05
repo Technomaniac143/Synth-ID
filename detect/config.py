@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PATH = ROOT / "configs" / "detect.yaml"
 
 DEFAULTS = {
-    "server": {"host": "127.0.0.1", "port": 8765, "tick_seconds": 1.0},
+    "server": {
+        "host": "127.0.0.1", "port": 8765, "tick_seconds": 1.0,
+        "allowed_origins": ["chrome-extension://"], "max_message_bytes": 4 << 20, "max_sessions": 2,
+    },
     "audio": {
         "sample_rate": 16000, "window_seconds": 3.0, "min_seconds": 1.0,
         "min_speech_ratio": 0.2, "vad_db": -45, "fast_model": None,
@@ -47,6 +50,7 @@ def resolve(path: str | None) -> Path | None:
 
 
 def load_config(path: str | Path | None = None) -> dict:
+    """Load the detector config (default configs/detect.yaml) over the built-in defaults."""
     p = Path(path) if path else DEFAULT_PATH
     data = yaml.safe_load(p.read_text()) if p.exists() else {}
     return _merge(DEFAULTS, data or {})

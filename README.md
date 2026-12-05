@@ -4,7 +4,10 @@
 
 **Proactive Deepfake Shield — Adversarial image poisoning engineered to survive social-media compression.**
 
+[![CI](https://github.com/Technomaniac143/Synth-ID/actions/workflows/ci.yml/badge.svg)](https://github.com/Technomaniac143/Synth-ID/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![Lint](https://img.shields.io/badge/lint-ruff-D7FF64)
+![License](https://img.shields.io/badge/license-MIT-green)
 ![PyTorch](https://img.shields.io/badge/PyTorch-CUDA%20%7C%20CPU-EE4C2C?logo=pytorch&logoColor=white)
 ![Target](https://img.shields.io/badge/target-SD%201.5%20VAE-8A2BE2)
 ![Interface](https://img.shields.io/badge/interface-Gradio-F97316?logo=gradio&logoColor=white)
@@ -26,7 +29,7 @@ Unlike naive perturbations that are stripped away the moment an image is uploade
 ## Contents
 
 1. [Problem Statement Alignment & Dual-Defense Scope](#1-problem-statement-alignment--dual-defense-scope)
-2. [Evaluation Focus Alignment](#2-evaluation-focus-alignment)
+2. [Evaluation Evidence](#2-evaluation-evidence)
 3. [How It Works](#3-how-it-works)
 4. [System Architecture & Code Quality](#4-system-architecture--code-quality)
 5. [The Protection Engine](#5-the-protection-engine)
@@ -78,10 +81,20 @@ flowchart TB
 
 ---
 
-## 2. Evaluation Focus Alignment
+## 2. Evaluation Evidence
 
-| Focus Area | Impact Tier | Implementation in Synth-ID |
-|---|---|---|
+Every claim below points at the file or CI job that proves it. CI (`.github/workflows/ci.yml`) runs lint, security and tests on every push.
+
+| Area | Impact | What is in place | Evidence |
+|---|---|---|---|
+| **Problem Statement Alignment** | High | Both halves of the deepfake-shield problem are working code: **protect before posting** (owner-ID watermark + compression-surviving adversarial perturbation for photos and video, audio watermark) and **detect during a call** (Chrome extension + local service, per-second face and voice verdicts, suspicious regions and timestamps). | `synthid/pipeline.py`, `protect/attack.py`, `detect/`, `extension/`, [Section 1](#1-problem-statement-alignment--dual-defense-scope) |
+| **Code Quality** | High | Layered packages with documented import rules ([ARCHITECTURE.md](ARCHITECTURE.md)). **ruff** with pycodestyle, pyflakes, bugbear, security and **complexity ≤ 10** rules, **zero findings**, and one formatting style (`ruff format --check`), both enforced in CI. Config-driven experiments (`configs/`), typed dataclass settings, small pure modules for security checks (`detect/guard.py`). | `pyproject.toml`, `.github/workflows/ci.yml`, [CONTRIBUTING.md](CONTRIBUTING.md) |
+| **Security** | Medium | Local-only processing. The detector refuses web-page origins at the WebSocket handshake, caps and validates every message, limits sessions and sends security headers. **Every model download is pinned to a commit and loaded from safetensors.** AES-256-GCM vault with HKDF keys. Strict CSP on the offline web tool (`connect-src 'none'`). **bandit**: no medium or high findings; **pip-audit** in CI. | [SECURITY.md](SECURITY.md) (threat → mitigation → test), `detect/guard.py`, `protect/hub.py`, `synthid/vault.py`, `tests/test_guard.py` |
+| **Efficiency** | Medium | PGD runs at ≤ 512 px and δ is upscaled to the full-resolution original (4K stays sharp, VRAM stays flat). Tiled PGD for large images; video PGD once per GOP keyframe and reused across the GOP; detector heatmaps on a worker thread so the 1 s verdict never waits. | `synthid/disrupt.py`, `synthid/pipeline.py`, `detect/engine.py`, [Section 10](#10-setup--hardware-benchmarks) |
+| **Testing** | Low | **140+ offline pytest tests** (stub and toy models, no downloads): L∞ bounds, codec-vs-libjpeg accuracy, gradients, watermark survival under JPEG, resize, crop and re-upload, vault encryption, detector fusion, WebSocket round trip, and **fuzzed input checks**. Survival benchmark against a random-noise baseline; SD 1.5 img2img ground truth. | `tests/`, `python -m eval.run`, `scripts/edit_check.py` |
+| **Accessibility** | Low | No-code Gradio UI with plain-language tabs and presets; the live overlay supports screen readers, keyboard (Alt+Shift+S), colour **and** text status, and `prefers-reduced-motion`. The offline web tool has `lang`, labelled inputs, an ARIA progress bar and live status region, and visible focus rings. | `demo/app.py`, `extension/overlay.js`, `extension/overlay.css`, `web/protect.html` |
+
+---|---|---|
 | **Problem Statement Alignment** | **High Impact** | Directly delivers the proactive "Shield before posting" defense against AI photo editing and cloning, engineered to survive social-media JPEG/resize pipelines, with a clear architectural path to audio/video and live detection. |
 | **Code Quality** | **High Impact** | Strict modular separation (`protect/`, `eval/`, `demo/`, `scripts/`, `configs/`, `tests/`), locked tensor interfaces, config-driven experiments (`YAML`/`JSON`), and graceful fallback logic (`identity_codec`). |
 | **Testing** | **High Impact** | Offline `pytest` unit suite using mock/toy encoders (zero downloads), automated survival benchmark (`eval.run`) against a random-noise baseline, and Stable Diffusion 1.5 `img2img` ground-truth verification (`edit_check.py`). |
@@ -123,7 +136,7 @@ flowchart TB
         A1["attack.py<br/>PGD Loop · ProtectConfig"]
         A2["encoder.py<br/>SD 1.5 VAE Encoder"]
         A3["targets.py<br/>Junk Target Latents"]
-        A4["perceptual.py<br/>Texture Masking"]
+        A4["hub.py<br/>Pinned Model Revisions"]
         A5["codec.py<br/>load_codec()"]
     end
 
@@ -159,23 +172,27 @@ flowchart TB
 ### Repository Layout
 
 ```text
-protect/   PGD shield engine (SD 1.5 VAE encoder, junk targets, EoT loop, perceptual shaping)
+synthid/   End-to-end workflow: modality routing, owner-ID watermark, tiled PGD, encrypted vault, CLI
+protect/   PGD shield engine (SD 1.5 VAE encoder, encoder ensemble, junk targets, EoT loop, pinned models)
+detect/    Live fake-media detector: local WebSocket service, input guard, face + voice models, fusion
+extension/ Chrome extension: captures the call tab, shows the live overlay
 eval/      Differentiable JPEG codec_layer + EoT augmentations, evaluation harness, plots
 demo/      Shield Studio (Gradio): Photo / Video / Verify tabs -> Protect -> download
 scripts/   run_protect.py (batch shield + metrics), edit_check.py (SD img2img ground truth)
 configs/   default.yaml (shared eval config), baseline.json + codec_eot.json (ProtectConfig)
 tests/     pytest suite for all modules (mock/toy encoders, zero downloads required)
+docs/      PRD, SRS, project overview, development log
 ```
 
 ### Locked Interfaces
 
 ```python
-from protect import protect            # x: (B,3,H,W) or (3,H,W) float in [0,1]; H, W multiples of 8
+from protect import protect  # x: (B,3,H,W) or (3,H,W) float in [0,1]; H, W multiples of 8
 from eval import codec_layer, bind_protect, evaluate
 
-x_prot = protect(x, eps=8/255, codec=codec_layer)   # same shape/device, |x_prot - x|_inf <= eps
-y = codec_layer(x, quality=None)                    # None: random JPEG q in [30, 95] + EoT; q: deterministic JPEG
-results = evaluate(bind_protect(protect, 8/255, codec_layer), dataset)
+x_prot = protect(x, eps=8 / 255, codec=codec_layer)  # same shape/device, |x_prot - x|_inf <= eps
+y = codec_layer(x, quality=None)  # None: random JPEG q in [30, 95] + EoT; q: deterministic JPEG
+results = evaluate(bind_protect(protect, 8 / 255, codec_layer), dataset)
 ```
 
 - **Graceful Decoupling:** `protect.load_codec()` defaults to `eval.codec:codec_layer` and falls back to `identity_codec` if `eval` is not importable. `protect()` itself defaults to `identity_codec`.
@@ -294,7 +311,7 @@ flowchart LR
     BASE["Random-Noise Baseline<br/>(Same eps)"] -.-> PF
 ```
 
-A valid shield must outperform the random-noise baseline at the same $\epsilon$. In the smoke test (`--synthetic 2 --encoders toy`), retention after JPEG q30–95 is **~1.0** for `protect` compared to **0.67–0.96** for random noise.
+A valid shield must outperform the random-noise baseline at the same $\epsilon$. Smoothing attacks strip unoptimised noise: in the smoke test (`--synthetic 2 --encoders toy`), random noise keeps only **~18%** of its residual after `blur_s2` and **~38%** after `rescale_0.5`. Toy-encoder runs check wiring only; use the `vae` encoder and `edit_check.py` for protection claims.
 
 ---
 
@@ -330,6 +347,7 @@ The pull metric serves as a fast optimization proxy; ground truth is whether a r
 
 - **Local-First Privacy:** All perturbation and evaluation runs locally on the user's GPU or CPU. Personal photos are never transmitted to external APIs or stored on third-party servers.
 - **Strictly Bounded Modifications:** Perturbations are hard-clamped to $[-\epsilon, +\epsilon]$ in $L_\infty$ norm and quantized to valid 8-bit image ranges prior to export.
+- **Hardened Local Services:** The live detector only accepts the extension (Origin check), validates and caps every message, and sends security headers; model downloads are pinned to commits and loaded from safetensors. Full threat model: [SECURITY.md](SECURITY.md).
 - **Transparent Security Boundaries:** Synth-ID is a defensive disruption layer, not an absolute cryptographic guarantee. Trade-offs between invisibility and protection strength, along with known codec precision discrepancies, are documented openly so users can make informed decisions.
 
 ---
@@ -346,7 +364,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 # pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu   # CPU only
 
 # 2) Install remaining dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt        # requirements-dev.txt adds pytest, ruff, bandit
 
 # 3) Verify GPU availability (otherwise runs on CPU)
 python -c "import torch; print(torch.cuda.is_available())"
@@ -367,8 +385,10 @@ Model weights download automatically from Hugging Face on first use: SD 1.5 VAE 
 # Shield Studio: Photo / Video / Verify tabs -> http://127.0.0.1:7860
 python demo/app.py [--port 7860] [--share]
 
-# Unit tests (fast, offline, no model downloads)
-python -m pytest tests -q
+# Quality gate (same as CI): lint, format, security, tests
+ruff check . && ruff format --check .
+bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
+python -m pytest --cov            # fast, offline, no model downloads
 
 # Batch protect a folder of images + log eps vs. disruption vs. visibility (outputs in runs/)
 python scripts/run_protect.py --input data/images --out runs/baseline --config configs/baseline.json --codec identity --eps 4 8 12
@@ -401,7 +421,7 @@ python -m pytest tests/test_detect.py -q                      # detector tests (
 ### Current Limitations
 
 - **Visibility vs. Strength Trade-Off:** The **Invisible** mode offers noticeably lower latent disruption than **Maximum**; whether it consistently breaks real SD `img2img` edits across diverse prompts is still under verification.
-- **Codec Precision Tests:** `test_forward_matches_real_jpeg[30|50|75]`, `test_cuda_matches_cpu`, and `test_evaluate_structure` currently fail on PyTorch 2.14/2.15 (the differentiable JPEG differs from Pillow's real JPEG by up to ~23/255 on a few pixels, and CUDA vs. CPU outputs differ by up to 2/255). All other tests pass.
+- **Codec Precision:** The differentiable JPEG matches libjpeg to > 40 dB PSNR with mean error < 1/255; at low quality up to 0.25% of pixels on sharp edges differ by more than 12/255, because libjpeg rounds in an integer DCT. The tests bound exactly this.
 - **Toy Encoder Scope:** Toy encoder runs validate pipeline wiring only; use `vae`/`clip` encoders and `edit_check.py` for empirical protection claims.
 
 ### Roadmap (Full Dual-Defense Platform)
@@ -410,4 +430,4 @@ python -m pytest tests/test_detect.py -q                      # detector tests (
 - **Voice & Video Shielding:** Extend EoT-based adversarial poisoning to 10-second voice clips (disrupting zero-shot voice cloners) and video frames.
 - **Live Detector Hardening:** The MVP (`detect/`, `extension/`) alerts within ~2-3 s of a face swap in tests. Next: fine-tune both models on call-compressed audio/video, a stronger face detector than Haar, a faster first-stage voice model, and verify the cloned-voice branch end to end.
 
-Further documentation: [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md) | [detect/README.md](detect/README.md)
+Further documentation: [ARCHITECTURE.md](ARCHITECTURE.md) | [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md) | [detect/README.md](detect/README.md)

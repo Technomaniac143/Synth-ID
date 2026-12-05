@@ -51,6 +51,7 @@ class OnnxAudioModel:
 
 
 class AudioDetector:
+    """Two-stage voice-clone scorer: a cheap gate, then the accurate model on speech windows."""
     def __init__(self, fast: ScoreFn | None = None, accurate: ScoreFn | None = None,
                  sample_rate: int = 16000, gate: float = 0.4, min_speech_ratio: float = 0.2,
                  vad_db: float = -45):

@@ -5,6 +5,10 @@ server:
   host: 127.0.0.1        # localhost only: the call never leaves this machine
   port: 8765
   tick_seconds: 1.0      # one verdict per second
+  allowed_origins:       # browser origins that may connect; web pages (http/https) are refused
+    - "chrome-extension://"
+  max_message_bytes: 4194304   # 4 MiB per WebSocket message; larger ones are dropped
+  max_sessions: 2        # concurrent calls; more are refused with close code 1013
 
 audio:
   sample_rate: 16000

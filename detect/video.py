@@ -20,6 +20,7 @@ FaceModel = Callable[[np.ndarray], np.ndarray]
 
 
 class HaarFaceDetector:
+    """OpenCV Haar-cascade face detector on a downscaled frame."""
     def __init__(self, min_face: int = 48, max_side: int = 480):
         import cv2
 
@@ -45,6 +46,7 @@ class HaarFaceDetector:
 
 
 class OnnxFaceModel:
+    """Face deepfake classifier loaded from ONNX; returns P(fake) per face crop."""
     def __init__(self, path, input_size: int | None = None, normalize: str = "0_1",
                  fake_index: int = 1, activation: str = "auto"):
         import cv2
@@ -118,6 +120,7 @@ class IouTracker:
 
 
 def expand_box(box, margin: float, w: int, h: int):
+    """Grow a face box by ``margin`` on each side, clipped to the frame."""
     x, y, bw, bh = box
     dx, dy = int(bw * margin), int(bh * margin)
     x0, y0 = max(0, x - dx), max(0, y - dy)
@@ -143,6 +146,7 @@ def occlusion_heatmap(model: FaceModel, crop: np.ndarray, grid: int = 4) -> list
 
 
 class VideoDetector:
+    """Find, track and score faces in a frame, with optional occlusion heatmaps."""
     def __init__(self, model: FaceModel | None, detector: Callable | None = None, margin: float = 0.2,
                  max_faces: int = 4, heatmap_threshold: float = 0.6, heatmap_grid: int = 4):
         self.model = model

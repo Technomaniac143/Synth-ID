@@ -29,6 +29,7 @@ def to_prob(out: np.ndarray, fake_index: int = 1, activation: str = "auto") -> n
 
 
 def make_session(path):
+    """Create an ONNX Runtime session on the fastest available provider."""
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
