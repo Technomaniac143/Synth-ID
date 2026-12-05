@@ -1,30 +1,17 @@
-# Synth-ID: shared dependencies for protect/ (Person A) and eval/ + demo/ (Person B).
-#
-# Install torch + torchvision FIRST, built for your platform, then this file:
-#   CUDA (RTX 50xx / Blackwell needs a CUDA 12.8+ build; cu130 verified on an RTX 5050 Laptop GPU):
-#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
-#   Check: python -c "import torch; print(torch.cuda.is_available())"  must print True, or everything runs on CPU.
-#   CPU only:
-#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-#   pip install -r requirements.txt
-
-# Models (SD 1.5 VAE for protect/, VAE/CLIP/img2img for eval/ and scripts/edit_check.py)
-diffusers==0.30.3
-transformers==4.44.2
-accelerate==0.34.2
-safetensors>=0.4.3
-huggingface_hub>=0.23.2,<0.26   # diffusers 0.30.3 imports cached_download (removed in 0.26)
-
-# Metrics / numerics / IO
-lpips==0.1.4
-numpy<2
-pillow>=10
-pyyaml
+# Install torch first for your GPU, e.g. (RTX 50xx needs CUDA 12.8+ builds):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+numpy
+pillow
 matplotlib
-
-# Demo
+pyyaml
+pytest
+scipy
+cryptography
+# system: ffmpeg + ffprobe on PATH (video / audio)
+# optional voice disruption: pip install speechbrain
+lpips
 gradio
-pydantic<2.11      # gradio 5.x API schema crashes on pydantic>=2.11 ("argument of type 'bool' is not iterable")
-
-# Tests
-pytest>=8
+diffusers
+transformers
+accelerate
+safetensors

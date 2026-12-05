@@ -1,17 +1,21 @@
-"""Synth-ID demo: upload a photo, get back a protected copy at its original resolution.
+"""Synth-ID Protect: upload a photo, video or voice clip, press Protect, get the protected file back.
 
-    python demo/app.py [--host 127.0.0.1] [--port 7860] [--share]
+    python demo/app.py [--port 7860] [--share]
 
-The protection is optimised at a working size (longest side <= 512 px, what SD-style editors
-use), then the perturbation is upscaled and added to the full-resolution photo, so the result
-keeps the original size and sharpness. Runs on the GPU when torch can see one.
+Runs the whole pipeline (synthid.protect_file): content-based routing, perceptual mask, AI
+disruption (Person A's PGD with Person B's codec layer in the loop, when PyTorch is installed),
+error-corrected owner-ID watermark, codec-aware output at the original resolution, encrypted
+verification record. Photos come back in their own format; video keeps its resolution, frame
+rate and rotation, with the same owner ID in its audio track. The lab UI with metrics, attacks
+and survival curves is ``python demo/lab.py``.
 """
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 import tempfile
-import time
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,84 +23,82 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gradio as gr  # noqa: E402
-import torch  # noqa: E402
-import torch.nn.functional as F  # noqa: E402
-from PIL import Image, ImageOps  # noqa: E402
 
-from eval.codec import codec_layer  # noqa: E402
-from eval.transforms import pil_to_tensor, quantize, to_pil  # noqa: E402
-from protect import protect  # noqa: E402
+from synthid import Settings, Vault, protect_file  # noqa: E402
+from synthid.config import load  # noqa: E402
+from synthid.router import detect_modality  # noqa: E402
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-WORK_SIDE = 512          # longest side the protection is optimised at
-INVISIBLE, MAXIMUM = "Invisible (recommended)", "Maximum (visible pattern)"
-MODES = {
-    # 4/255, brightness only, concentrated in textured areas: no visible change at 100% zoom
-    # (measured on a 1920x1080 portrait: PSNR 43.8 dB, SSIM 0.991)
-    INVISIBLE: dict(eps=4 / 255, luma_only=True, texture_mask=0.8),
-    # 8/255 everywhere, colour included: strongest, but a visible camouflage-like pattern
-    MAXIMUM: dict(eps=8 / 255),
-}
-PROTECT = protect        # indirection so tests can swap in a fast stand-in
+CFG = load()
+_VAULT = {}
 
 
-def _work_size(w: int, h: int) -> tuple:
-    s = min(1.0, WORK_SIDE / max(w, h))
-    return max(16, round(w * s / 8) * 8), max(16, round(h * s / 8) * 8)
+def _vault() -> Vault:
+    if "v" not in _VAULT:
+        _VAULT["v"] = Vault()
+    return _VAULT["v"]
 
 
-def protect_image(img: Image.Image, mode: str = INVISIBLE, progress=None):
-    """PIL photo -> (protected PIL at the same size, path of the PNG to download)."""
-    if img is None:
-        raise gr.Error("Upload a photo first.")
-    img = ImageOps.exif_transpose(img).convert("RGB")
-    w, h = img.size
-    if min(w, h) < 16:
-        raise gr.Error("That image is too small (needs at least 16 x 16 pixels).")
-
-    full = pil_to_tensor(img)                                     # (3, H, W) exact 8-bit values
-    ww, wh = _work_size(w, h)
-    small = full if (ww, wh) == (w, h) else pil_to_tensor(img.resize((ww, wh), Image.Resampling.LANCZOS))
-    x = small[None].to(DEVICE)
-
-    kw = dict(MODES[mode])
-    eps = kw.pop("eps")
-    cb = (lambda i, n: progress(i / n, desc=f"Protecting... {i}/{n}")) if progress is not None else None
-    t0 = time.perf_counter()
-    xp = PROTECT(x, eps, codec_layer, callback=cb, **kw)
-    delta = (xp - x).float()
-    if (ww, wh) != (w, h):
-        delta = F.interpolate(delta, size=(h, w), mode="bicubic", align_corners=False)
-    delta = delta.clamp(-eps, eps).cpu()[0]
-    out = quantize((full + delta).clamp(0, 1))
-    print(f"[demo] {w}x{h} protected in {time.perf_counter() - t0:.1f}s on {DEVICE} ({mode})", flush=True)
-
-    out_pil = to_pil(out)
-    path = Path(tempfile.mkdtemp(prefix="synthid_")) / "protected.png"
-    out_pil.save(path)
-    return out_pil, str(path)
+def _hide(n):
+    return [gr.update(value=None, visible=False) for _ in range(n)]
 
 
-def _on_protect(img, mode, progress=gr.Progress()):
-    out, path = protect_image(img, mode, progress)
-    return out, gr.DownloadButton(value=path, visible=True)
+def protect(file, owner, progress=gr.Progress()):
+    """One button: route by content, run every stage, hand back the protected file."""
+    if file is None:
+        raise gr.Error("Choose a photo, video or audio file first.")
+    src = Path(file if isinstance(file, str) else file.name)
+    try:
+        modality, _ = detect_modality(src)
+    except Exception as e:
+        raise gr.Error(f"Unsupported file: {e}")
+    progress(0.05, desc=f"Protecting {modality}…")
+    out_dir = Path(tempfile.mkdtemp(prefix="synthid_"))
+    work = out_dir / src.name                      # keep the user's file name in the output name
+    shutil.copy(src, work)
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        rep = protect_file(work, (owner or "").strip() or "Synth-ID user",
+                           settings=Settings.from_config(CFG), vault=_vault(), cfg=CFG)
+    work.unlink(missing_ok=True)                   # the copy of the original; only the protected file stays
+    out = rep["output"]
+    progress(1.0, desc="Done")
+    if modality == "image":
+        size = f"{rep['size'][0]}×{rep['size'][1]}"
+    elif modality == "video":
+        size = f"{rep['width']}×{rep['height']}, {rep['frames']} frames at {rep['fps']:g} fps"
+    else:
+        size = f"{rep['seconds']} s, {rep['sample_rate']} Hz"
+    layers = "AI-disruption + owner watermark" if rep.get("disrupted") else "owner watermark"
+    note = "" if rep.get("disrupted") or modality == "audio" else \
+        " (install PyTorch for the AI-disruption layer)" if any("PyTorch" in str(w.message) for w in ws) else ""
+    status = (f"**Protected.** {Path(out).name} · {size}, same as the original · "
+              f"{rep['bytes'] / 1024:.0f} KB · {layers}{note}")
+    img, vid, aud = _hide(3)
+    if modality == "image":
+        img = gr.update(value=out, visible=True)
+    elif modality == "video":
+        vid = gr.update(value=out, visible=True)
+    else:
+        aud = gr.update(value=out, visible=True)
+    return img, vid, aud, gr.update(value=out, visible=True), status
 
 
 def build_ui() -> gr.Blocks:
-    with gr.Blocks(title="Synth-ID", theme=gr.themes.Soft()) as ui:
-        gr.Markdown("# Synth-ID\nProtect your photos from AI editing. Upload a photo, press **Protect**, "
-                    "and download the protected copy. It keeps your photo's full size.")
-        with gr.Row(equal_height=True):
-            inp = gr.Image(type="pil", label="Your photo", sources=["upload", "clipboard"], height=480)
-            out = gr.Image(type="pil", format="png", label="Protected photo", interactive=False,
-                           show_download_button=False, height=480)
-        mode = gr.Radio(list(MODES), value=INVISIBLE, label="Protection",
-                        info="Invisible keeps the photo looking unchanged. Maximum protects more strongly "
-                             "but adds a visible pattern.")
-        btn = gr.Button("Protect", variant="primary", size="lg")
-        dl = gr.DownloadButton("Download protected photo (PNG)", visible=False, variant="secondary")
-        btn.click(_on_protect, [inp, mode], [out, dl])
-        inp.change(lambda: (None, gr.DownloadButton(visible=False)), None, [out, dl])
+    with gr.Blocks(title="Synth-ID Protect") as ui:
+        gr.Markdown("# Synth-ID Protect\nUpload a photo, video or voice clip and press **Protect**. "
+                    "You get the same file back, at the same resolution, protected.")
+        with gr.Row():
+            with gr.Column(scale=1):
+                inp = gr.File(label="Photo, video or audio", file_types=["image", "video", "audio"])
+                owner = gr.Textbox(label="Owner name (optional)", placeholder="Your name or handle")
+                go = gr.Button("Protect", variant="primary", size="lg")
+                status = gr.Markdown()
+            with gr.Column(scale=1):
+                img = gr.Image(label="Protected photo", type="filepath", format="png", interactive=False, visible=False)
+                vid = gr.Video(label="Protected video", interactive=False, visible=False)
+                aud = gr.Audio(label="Protected audio", type="filepath", interactive=False, visible=False)
+                out = gr.File(label="Download protected file", visible=False)
+        go.click(protect, [inp, owner], [img, vid, aud, out, status])
     return ui
 
 
@@ -106,9 +108,7 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--share", action="store_true", help="create a public gradio.live link")
     a = ap.parse_args(argv)
-    print(f"[demo] device: {DEVICE}" + (f" ({torch.cuda.get_device_name(0)})" if DEVICE.type == "cuda" else
-                                         "  (no CUDA GPU visible: expect several minutes per photo)"))
-    build_ui().queue(default_concurrency_limit=1).launch(server_name=a.host, server_port=a.port, share=a.share)
+    build_ui().queue().launch(server_name=a.host, server_port=a.port, share=a.share)
 
 
 if __name__ == "__main__":

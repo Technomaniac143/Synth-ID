@@ -26,45 +26,28 @@ class VAEEncoder(nn.Module):
     def dtype(self) -> torch.dtype:
         return next(self.vae.parameters()).dtype
 
-    @property
-    def device(self) -> torch.device:
-        return next(self.vae.parameters()).device
-
     def forward(self, x01: torch.Tensor) -> torch.Tensor:
-        """Input may live on any device; the latent is returned on the input's device
-        (the transfer is differentiable, so gradients still reach x01)."""
-        x = (x01 * 2.0 - 1.0).to(device=self.device, dtype=self.dtype)
+        x = (x01 * 2.0 - 1.0).to(self.dtype)
         z = self.vae.encode(x).latent_dist.mean * self.scaling_factor
-        return z.float().to(x01.device)
+        return z.float()
 
     @torch.no_grad()
     def decode(self, z: torch.Tensor) -> torch.Tensor:
-        """Latent -> image in [0, 1] on z's device. Used for round-trip checks and visualising targets."""
-        x = self.vae.decode((z / self.scaling_factor).to(device=self.device, dtype=self.dtype)).sample
-        return ((x.float() + 1.0) / 2.0).clamp(0, 1).to(z.device)
+        """Latent -> image in [0, 1]. Used for round-trip checks and visualising targets."""
+        x = self.vae.decode((z / self.scaling_factor).to(self.dtype)).sample
+        return ((x.float() + 1.0) / 2.0).clamp(0, 1)
 
 
 _CACHE: Dict[Tuple, VAEEncoder] = {}
 
 
-def _resolve_device(device: Optional[str | torch.device]) -> torch.device:
-    if device is None:
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    device = torch.device(device)
-    if device.type == "cuda" and device.index is None:
-        device = torch.device("cuda", torch.cuda.current_device())
-    return device
-
-
 def load_vae_encoder(
     model_id: str = DEFAULT_MODEL_ID,
     subfolder: Optional[str] = DEFAULT_SUBFOLDER,
-    device: Optional[str | torch.device] = None,
+    device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> VAEEncoder:
-    """Load (and cache) a frozen VAE encoder on `device` (None -> CUDA if available, else CPU).
-    fp16 only makes sense on CUDA."""
-    device = _resolve_device(device)
+    """Load (and cache) a frozen VAE encoder. fp16 only makes sense on CUDA."""
     key = (model_id, subfolder, str(device), dtype)
     if key not in _CACHE:
         from diffusers import AutoencoderKL

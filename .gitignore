@@ -3,7 +3,6 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 results/
-runs/
 .gradio/
 data/images/*
 !data/images/README.txt

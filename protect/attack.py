@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import math
 import time
-import warnings
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -41,8 +40,7 @@ class ProtectConfig:
     resize_range: Optional[Tuple[float, float]] = None   # EoT random rescale, e.g. (0.75, 1.0)
     max_shift: int = 0                       # EoT random translation (px, circular), 0 = off
     grad_smooth: int = 0                     # odd box-blur kernel on the gradient (low-freq bias), 0 = off
-    texture_mask: float = 0.0                # 0 = uniform eps; s in (0,1]: smooth pixels get eps*(1-s), textured get eps
-    luma_only: bool = False                  # perturb brightness only (same change on R, G, B): no colour blotches
+    rate_weight: float = 0.0                 # weight of the bitrate proxy (total variation of delta), 0 = off
     seed: int = 0
     log_every: int = 0                       # print every N iters, 0 = silent
 
@@ -74,8 +72,8 @@ class ProtectConfig:
             raise ValueError("step_schedule must be cosine|linear|constant")
         if self.grad_smooth and self.grad_smooth % 2 == 0:
             raise ValueError("grad_smooth must be odd (or 0)")
-        if not (0.0 <= self.texture_mask <= 1.0):
-            raise ValueError("texture_mask must be in [0, 1]")
+        if self.rate_weight < 0:
+            raise ValueError("rate_weight must be >= 0")
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -133,13 +131,13 @@ def _call_codec(codec, x: torch.Tensor, quality: Optional[float]) -> torch.Tenso
     return codec(x) if quality is None else codec(x, quality=quality)
 
 
-def _codec_self_augments(codec) -> bool:
-    """True for Person B's eval.codec codec_layer / CodecLayer, which already run EoT
-    augmentations (crop, rescale, shift, ...) when called with quality=None."""
-    if getattr(codec, "__module__", None) == "eval.codec" and getattr(codec, "__name__", "") == "codec_layer":
-        return True
-    t = type(codec)
-    return t.__module__ == "eval.codec" and t.__name__ == "CodecLayer"
+def _rate_proxy(delta: torch.Tensor) -> torch.Tensor:
+    """Differentiable bitrate proxy: mean absolute neighbour difference (total variation) of delta.
+    High-frequency perturbation energy is what costs bits after JPEG/H.264, so penalising TV keeps
+    the file-size delta small. Summed over the batch like the disruption loss."""
+    tv_h = (delta[..., 1:, :] - delta[..., :-1, :]).abs().flatten(1).mean(1)
+    tv_w = (delta[..., :, 1:] - delta[..., :, :-1]).abs().flatten(1).mean(1)
+    return (tv_h + tv_w).sum()
 
 
 # ----------------------------------------------------------------------------- main API
@@ -152,8 +150,8 @@ def protect(
     config: Optional[ProtectConfig] = None,
     encoder: Optional[torch.nn.Module] = None,
     target_latent: Optional[torch.Tensor] = None,
+    mask: Optional[torch.Tensor] = None,
     return_info: bool = False,
-    callback: Optional[Callable[[int, int], None]] = None,
     **overrides: Any,
 ):
     """Return a protected copy of `image`.
@@ -165,8 +163,10 @@ def protect(
         config: ProtectConfig; keyword `overrides` (e.g. iters=100) are applied on top.
         encoder: module mapping [0,1] images -> latents. Default: SD 1.5 VAE encoder on image.device.
         target_latent: precomputed junk latent (1,C,h,w); default built from config.target.
+        mask: optional perceptual budget map in [0,1], broadcastable to (B,1,H,W) or (B,3,H,W).
+            The per-pixel cap becomes eps * mask (textured regions get the full budget, flat
+            regions less). Without it the cap is the plain scalar eps.
         return_info: also return a dict with loss history, timings and final distances.
-        callback: called as callback(done_iters, total_iters) after every iteration (progress bars).
 
     Returns:
         protected tensor (same shape as input, detached), or (protected, info).
@@ -189,11 +189,23 @@ def protect(
         from .encoder import load_vae_encoder
         encoder = load_vae_encoder(device=device)
 
+    if mask is not None:
+        mask = mask.to(device).float()
+        if mask.dim() == 2:
+            mask = mask[None, None]
+        elif mask.dim() == 3:
+            mask = mask[None]
+        if mask.min() < 0 or mask.max() > 1:
+            raise ValueError("mask values must be in [0,1]")
+        bound = (cfg.eps * mask).expand_as(x)
+    else:
+        bound = torch.full_like(x, cfg.eps)
+
     gen = torch.Generator().manual_seed(cfg.seed)
     t0 = time.perf_counter()
 
     with torch.no_grad():
-        z_orig = encoder(x).to(device)
+        z_orig = encoder(x)
         if cfg.mode in ("target", "hybrid") and target_latent is None:
             from .targets import make_target_latent
             target_latent = make_target_latent(encoder, cfg.target, H, W, device=device, seed=cfg.seed)
@@ -210,29 +222,13 @@ def protect(
         return per.sum()  # sum keeps per-sample gradients independent of batch size
 
     base_step = cfg.step_size if cfg.step_size is not None else cfg.eps / 10
-    # per-pixel budget: a scalar eps, or a (B,1,H,W) texture-shaped map when texture_mask > 0
-    if cfg.texture_mask > 0:
-        from .perceptual import texture_budget
-        budget = texture_budget(x, cfg.eps, cfg.texture_mask)
-    else:
-        budget = torch.full((1, 1, 1, 1), cfg.eps, device=device)
-    step_scale = budget / cfg.eps            # small budgets also take proportionally small steps
-
     if cfg.random_start:
-        delta = (torch.rand(x.shape, generator=gen) * 2 - 1).to(device) * budget * 0.5
-        if cfg.luma_only:
-            delta = delta.mean(1, keepdim=True).expand_as(x).contiguous()
+        delta = (torch.rand(x.shape, generator=gen) * 2 - 1).to(device) * bound * 0.5
     else:
         delta = torch.zeros_like(x)
     delta = (x + delta).clamp(0, 1) - x
 
     use_aug = cfg.resize_range is not None or cfg.max_shift > 0
-    if use_aug and cfg.quality_range is None and _codec_self_augments(codec):
-        # codec_layer(x) with quality=None already applies random crop/rescale/shift EoT;
-        # stacking our resize/shift on top would double-warp the gradient.
-        warnings.warn("codec applies its own EoT augmentations (quality=None); "
-                      "ignoring resize_range/max_shift to avoid double augmentation")
-        use_aug = False
     history = []
     for i in range(cfg.iters):
         delta.requires_grad_(True)
@@ -244,29 +240,27 @@ def protect(
                 lo, hi = cfg.quality_range
                 q = lo + (hi - lo) * torch.rand(1, generator=gen).item()
             aug = _sample_aug(cfg, H, W, gen) if use_aug else (lambda t: t)
-            z = encoder(_call_codec(codec, aug(x + delta), q)).to(device)
+            z = encoder(_call_codec(codec, aug(x + delta), q))
             z_ref = None
             if cfg.mode != "target":
                 with torch.no_grad():
-                    z_ref = encoder(aug(x)).to(device) if use_aug else z_orig
+                    z_ref = encoder(aug(x)) if use_aug else z_orig
             loss = loss_fn(z, z_ref)
+            if cfg.rate_weight > 0:
+                loss = loss + cfg.rate_weight * _rate_proxy(delta)
             g, = torch.autograd.grad(loss, delta)
             grad += g
             loss_val += loss.item() / (B * cfg.eot_samples)
 
         with torch.no_grad():
-            if cfg.luma_only:
-                grad = grad.mean(1, keepdim=True).expand_as(grad)
             if cfg.grad_smooth:
                 k = cfg.grad_smooth
                 grad = F.avg_pool2d(grad, k, stride=1, padding=k // 2, count_include_pad=False)
-            delta = delta.detach() - _step_at(cfg, base_step, i) * step_scale * grad.sign()
-            delta = torch.maximum(torch.minimum(delta, budget), -budget)
+            delta = delta.detach() - _step_at(cfg, base_step, i) * grad.sign()
+            delta = torch.maximum(torch.minimum(delta, bound), -bound)
             delta = (x + delta).clamp(0, 1) - x
 
         history.append(loss_val)
-        if callback is not None:
-            callback(i + 1, cfg.iters)
         if cfg.log_every and (i % cfg.log_every == 0 or i == cfg.iters - 1):
             print(f"[protect] iter {i + 1}/{cfg.iters} loss {loss_val:.5f}")
 
@@ -276,7 +270,7 @@ def protect(
         return out
 
     with torch.no_grad():
-        z_adv = encoder(x_adv).to(device)
+        z_adv = encoder(x_adv)
         info: Dict[str, Any] = {
             "config": cfg.to_dict(),
             "loss_history": history,

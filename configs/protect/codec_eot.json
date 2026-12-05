@@ -9,10 +9,10 @@
   "target": "gray",
   "hybrid_weight": 0.5,
   "random_start": true,
-  "quality_range": null,
+  "quality_range": [30, 95],
   "eot_samples": 2,
-  "resize_range": null,
-  "max_shift": 0,
+  "resize_range": [0.75, 1.0],
+  "max_shift": 4,
   "grad_smooth": 3,
   "seed": 0,
   "log_every": 25

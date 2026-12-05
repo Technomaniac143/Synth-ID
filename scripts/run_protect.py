@@ -1,11 +1,11 @@
 """Protect a folder of images and log the eps vs disruption vs visibility table.
 
 Examples
-  python scripts/run_protect.py --input data/images --out runs/baseline --config configs/baseline.json --codec identity
+  python scripts/run_protect.py --input data/images --out runs/baseline --config configs/protect/baseline.json
   python scripts/run_protect.py --input data/images --out runs/sweep --eps 4 8 12 --iters 100 --size 256
-  python scripts/run_protect.py --input data/images --out runs/codec --config configs/codec_eot.json
+  python scripts/run_protect.py --input data/images --out runs/codec --config configs/protect/codec_eot.json \
+         --codec eval.codec:codec_layer
 
---codec defaults to "auto" = eval.codec:codec_layer (identity if eval is missing).
 eps on the command line is in /255 units. Outputs per run dir:
   eps{E}/<name>.png       protected images (lossless)
   results.jsonl           one row per (image, eps)
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root: protect/ and eval/
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root (protect/ + eval/)
 
 from protect import ProtectConfig, load_codec, protect  # noqa: E402
 from protect.encoder import DEFAULT_MODEL_ID, DEFAULT_SUBFOLDER, load_vae_encoder  # noqa: E402
@@ -44,9 +44,7 @@ def main():
     ap.add_argument("--eps", type=float, nargs="*", help="eps values in /255 (sweep); overrides config")
     ap.add_argument("--iters", type=int)
     ap.add_argument("--target", help="gray | pattern | noise | image path")
-    ap.add_argument("--codec", default="auto",
-                    help="'auto' (eval.codec:codec_layer, default), 'identity' (no-compression baseline) "
-                         "or 'module:attr'")
+    ap.add_argument("--codec", default="identity", help="'identity' or 'module:attr'")
     ap.add_argument("--size", type=int, default=512, help="square crop size (multiple of 8); 0 = keep")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--jpeg", type=int, nargs="*", default=[90, 75, 50],

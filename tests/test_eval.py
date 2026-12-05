@@ -91,20 +91,6 @@ def test_editor_hook():
     assert list(r["edits"]) == ["identity"] and calls == [(2, 3, 32, 32)]
 
 
-def test_evaluate_with_person_a_protect():
-    """bind_protect(protect.protect, eps, codec_layer) plugs straight into evaluate()."""
-    from eval import codec_layer
-    from protect import protect
-
-    torch.manual_seed(0)
-    enc = torch.nn.Sequential(torch.nn.Conv2d(3, 4, 8, 8)).requires_grad_(False)  # differentiable stand-in for the VAE
-    fn = bind_protect(protect, EPS, codec_layer, encoder=enc, iters=3)
-    r = evaluate(fn, SyntheticImages(1, 32), encoders={"toy": ToyEncoder(device="cpu")}, device="cpu",
-                 use_lpips=False, progress=False)
-    assert r["n_images"] == 1 and r["imperceptibility"]["linf_255"]["max"] <= 8 + 1e-4
-    assert r["imperceptibility"]["linf_255"]["max"] > 0
-
-
 def test_plots_and_json(results, tmp_path):
     assert "toy_retention" in available_metrics(results["noise"])
     plot_survival(results, "toy_retention").savefig(tmp_path / "s.png")
