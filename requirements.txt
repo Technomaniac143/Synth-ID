@@ -4,7 +4,7 @@
 # Lower bounds are the versions the test suite runs on; Hugging Face weights are pinned in protect/hub.py.
 
 # core
-numpy>=1.26
+numpy>=2.2.6
 pillow>=10.3
 scipy>=1.11
 pyyaml>=6.0.1
