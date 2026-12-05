@@ -46,7 +46,8 @@ async function stop() {
   setTimeout(closeOffscreen, 300);
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
+async function toggle(tab) {
+  if (!tab) return;
   const active = await getActive();
   if (active !== null) {
     await stop();
@@ -58,6 +59,12 @@ chrome.action.onClicked.addListener(async (tab) => {
     console.warn("Synth-ID: could not start", e);
     await stop();
   }
+}
+
+// Toolbar click, or the keyboard shortcut (Alt+Shift+S by default; change it in chrome://extensions/shortcuts).
+chrome.action.onClicked.addListener(toggle);
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command === "toggle-check") toggle(tab);
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
