@@ -12,6 +12,7 @@ def _4d(x: torch.Tensor) -> torch.Tensor:
 
 
 def mse(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Mean squared error per image."""
     a, b = _4d(a).float(), _4d(b).float()
     return ((a - b) ** 2).flatten(1).mean(1)
 
@@ -44,11 +45,13 @@ def ssim(a: torch.Tensor, b: torch.Tensor, data_range: float = 1.0, win: int = 1
 
 
 def linf_255(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Largest per-pixel difference per image, in /255 units."""
     a, b = _4d(a).float(), _4d(b).float()
     return (a - b).abs().flatten(1).amax(1) * 255.0
 
 
 def rms_255(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Root-mean-square difference per image, in /255 units."""
     return mse(a, b).sqrt() * 255.0
 
 

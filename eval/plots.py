@@ -36,6 +36,7 @@ def _ylabel(metric: str) -> str:
 
 def plot_survival(results: Mapping[str, Mapping], metric: str, families: Optional[Sequence[str]] = None,
                   title: Optional[str] = None) -> Figure:
+    """Plot one survival metric against attack strength, one line per protector."""
     first = next(iter(results.values()))
     fams = list(families) if families is not None else curve_families(first)
     fig = Figure(figsize=(4.0 * max(1, len(fams)), 3.4), layout="constrained")
@@ -87,6 +88,7 @@ def plot_attacks(results: Mapping[str, Mapping], metric: str,
 
 
 def available_metrics(result: Mapping) -> List[str]:
+    """List the survival metrics present in a result, in first-seen order."""
     keys: List[str] = []
     for v in result["survival"].values():
         keys += [k for k in v["metrics"] if k not in keys]

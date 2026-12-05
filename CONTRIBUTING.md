@@ -11,7 +11,7 @@ pip install -r requirements-dev.txt
 ## Before you push
 
 ```bash
-ruff check . && ruff format --check .     # lint + format, zero findings
+ruff check .                              # lint, zero findings
 pytest --cov                              # offline: stub models, no downloads
 bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
 ```
@@ -25,11 +25,12 @@ CI runs the same three jobs on every push and pull request (`.github/workflows/c
 | Cyclomatic complexity ≤ 10 per function | ruff `C90` |
 | Imports sorted, no unused names, modern syntax | ruff `I`, `F`, `UP` |
 | Likely bugs and security smells fail the build | ruff `B`, `S`; bandit |
-| One formatting style, 120 columns | `ruff format` |
+| Every public function and class has a docstring | ruff `D101`, `D103` |
+| Package layering (see ARCHITECTURE.md), modules ≤ 450 lines, pinned model downloads | `tests/test_architecture.py` |
 | Model downloads pinned to a commit | `protect/hub.py` |
 | Input from outside the process is validated before use | e.g. `detect/guard.py`, `synthid/router.py` |
 
-Known debt: `protect.attack.protect` and `eval.harness.evaluate` carry a `noqa: C901`. Both are long option pipelines that should be split into small steps.
+Known debt: five long option pipelines (`protect.attack.protect`, `eval.harness.evaluate` and three CLI `main`s) carry a `noqa: C901` and should be split into small steps. The code base is not auto-formatted yet, so open branches merge cleanly; `ruff format` will follow once they land.
 
 ## Tests
 

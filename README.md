@@ -88,7 +88,7 @@ Every claim below points at the file or CI job that proves it. CI (`.github/work
 | Area | Impact | What is in place | Evidence |
 |---|---|---|---|
 | **Problem Statement Alignment** | High | Both halves of the deepfake-shield problem are working code: **protect before posting** (owner-ID watermark + compression-surviving adversarial perturbation for photos and video, audio watermark) and **detect during a call** (Chrome extension + local service, per-second face and voice verdicts, suspicious regions and timestamps). | `synthid/pipeline.py`, `protect/attack.py`, `detect/`, `extension/`, [Section 1](#1-problem-statement-alignment--dual-defense-scope) |
-| **Code Quality** | High | Layered packages with documented import rules ([ARCHITECTURE.md](ARCHITECTURE.md)). **ruff** with pycodestyle, pyflakes, bugbear, security and **complexity ≤ 10** rules, **zero findings**, and one formatting style (`ruff format --check`), both enforced in CI. Config-driven experiments (`configs/`), typed dataclass settings, small pure modules for security checks (`detect/guard.py`). | `pyproject.toml`, `.github/workflows/ci.yml`, [CONTRIBUTING.md](CONTRIBUTING.md) |
+| **Code Quality** | High | Layered packages with documented import rules ([ARCHITECTURE.md](ARCHITECTURE.md)). **ruff** with pycodestyle, pyflakes, bugbear, security, **complexity ≤ 10** and **docstrings on every public function and class**, **zero findings**, enforced in CI. **Architecture tests** fail the build if a package imports across layers, a module passes 450 lines, or a model download is unpinned. Config-driven experiments (`configs/`), typed dataclass settings, small pure modules for security checks (`detect/guard.py`). | `pyproject.toml`, `tests/test_architecture.py`, `.github/workflows/ci.yml`, [CONTRIBUTING.md](CONTRIBUTING.md) |
 | **Security** | Medium | Local-only processing. The detector refuses web-page origins at the WebSocket handshake, caps and validates every message, limits sessions and sends security headers. **Every model download is pinned to a commit and loaded from safetensors.** AES-256-GCM vault with HKDF keys. Strict CSP on the offline web tool (`connect-src 'none'`). **bandit**: no medium or high findings; **pip-audit** in CI. | [SECURITY.md](SECURITY.md) (threat → mitigation → test), `detect/guard.py`, `protect/hub.py`, `synthid/vault.py`, `tests/test_guard.py` |
 | **Efficiency** | Medium | PGD runs at ≤ 512 px and δ is upscaled to the full-resolution original (4K stays sharp, VRAM stays flat). Tiled PGD for large images; video PGD once per GOP keyframe and reused across the GOP; detector heatmaps on a worker thread so the 1 s verdict never waits. | `synthid/disrupt.py`, `synthid/pipeline.py`, `detect/engine.py`, [Section 10](#10-setup--hardware-benchmarks) |
 | **Testing** | Low | **140+ offline pytest tests** (stub and toy models, no downloads): L∞ bounds, codec-vs-libjpeg accuracy, gradients, watermark survival under JPEG, resize, crop and re-upload, vault encryption, detector fusion, WebSocket round trip, and **fuzzed input checks**. Survival benchmark against a random-noise baseline; SD 1.5 img2img ground truth. | `tests/`, `python -m eval.run`, `scripts/edit_check.py` |
@@ -385,8 +385,8 @@ Model weights download automatically from Hugging Face on first use: SD 1.5 VAE 
 # Shield Studio: Photo / Video / Verify tabs -> http://127.0.0.1:7860
 python demo/app.py [--port 7860] [--share]
 
-# Quality gate (same as CI): lint, format, security, tests
-ruff check . && ruff format --check .
+# Quality gate (same as CI): lint, security, tests
+ruff check .
 bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
 python -m pytest --cov            # fast, offline, no model downloads
 

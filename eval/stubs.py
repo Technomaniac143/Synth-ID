@@ -1,4 +1,4 @@
-"""Stand-ins so Person B can work before Person A's ``protect()`` exists (overview section 13)."""
+"""Stand-ins for ``protect()`` so the harness runs without model weights (overview section 13)."""
 from __future__ import annotations
 
 from typing import Callable, Optional

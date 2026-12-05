@@ -44,6 +44,8 @@ flowchart TB
 | `detect/` | Live detector; `guard.py` is pure (no I/O) | nothing else in the repo |
 | `demo/`, `scripts/` | Entry points only, no business logic | anything |
 
+`tests/test_architecture.py` fails if an import breaks these rules, if `detect/guard.py` gains a non-standard-library import, if a module grows past 450 lines, or if a model download is not pinned.
+
 ## Design decisions
 
 | Decision | Why |

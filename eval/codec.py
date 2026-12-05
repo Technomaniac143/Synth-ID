@@ -1,4 +1,4 @@
-"""Differentiable compression layer: Person B's half of the shared interface.
+"""Differentiable compression layer: the codec half of the protect/eval interface.
 
 Locked interface (SRS 2.1, overview section 13)::
 
@@ -165,6 +165,7 @@ def diff_jpeg(x: torch.Tensor, quality: Quality, subsampling: str = "420",
 
 @dataclass
 class CodecConfig:
+    """Settings of the differentiable codec layer: JPEG quality range, subsampling, rounding, EoT."""
     quality_range: Tuple[float, float] = (Q_MIN, Q_MAX)
     subsampling: str = "420"
     rounding: str = "ste"
@@ -186,7 +187,7 @@ class CodecConfig:
 class CodecLayer(nn.Module):
     """Configurable version of :func:`codec_layer` (same call signature).
 
-    Example for Person A's ablations: ``protect(x, eps, codec=CodecLayer(CodecConfig(quality_range=(50, 95))))``.
+    Example for protect/ ablations: ``protect(x, eps, codec=CodecLayer(CodecConfig(quality_range=(50, 95))))``.
     """
 
     def __init__(self, config: Optional[CodecConfig] = None, generator: Optional[torch.Generator] = None):

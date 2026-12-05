@@ -18,6 +18,7 @@ from ._ops import clamp_ste, coin, quantize_8bit, rand_int, rand_uniform
 
 @dataclass
 class AugmentConfig:
+    """Probabilities and ranges of the random EoT augmentations."""
     p_resized_crop: float = 0.5
     crop_scale: Tuple[float, float] = (0.7, 1.0)        # kept side fraction, then resized back
     p_rescale: float = 0.5
@@ -41,6 +42,7 @@ class AugmentConfig:
 
 
 def resize(x: torch.Tensor, size: Tuple[int, int]) -> torch.Tensor:
+    """Resize a batch to ``size`` (bilinear, antialiased when shrinking)."""
     h, w = x.shape[-2:]
     if (h, w) == tuple(size):
         return x
@@ -49,6 +51,7 @@ def resize(x: torch.Tensor, size: Tuple[int, int]) -> torch.Tensor:
 
 
 def resized_crop(x: torch.Tensor, top: int, left: int, height: int, width: int) -> torch.Tensor:
+    """Crop a region and resize it back to the input size."""
     h, w = x.shape[-2:]
     return resize(x[..., top:top + height, left:left + width], (h, w))
 
@@ -71,6 +74,7 @@ def shift(x: torch.Tensor, dy: int, dx: int) -> torch.Tensor:
 
 
 def gaussian_kernel1d(sigma: float, device=None, dtype=torch.float32, radius: Optional[int] = None):
+    """Normalised 1-D Gaussian kernel for ``sigma`` (radius 3 sigma by default)."""
     r = radius if radius is not None else max(1, int(math.ceil(3.0 * sigma)))
     t = torch.arange(-r, r + 1, device=device, dtype=dtype)
     k = torch.exp(-0.5 * (t / sigma) ** 2)
@@ -78,6 +82,7 @@ def gaussian_kernel1d(sigma: float, device=None, dtype=torch.float32, radius: Op
 
 
 def gaussian_blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable Gaussian blur of a batch; identity for ``sigma <= 0``."""
     if sigma <= 0:
         return x
     c = x.shape[1]
@@ -89,6 +94,7 @@ def gaussian_blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
 
 
 def add_noise(x: torch.Tensor, std: float, generator: Optional[torch.Generator] = None) -> torch.Tensor:
+    """Add Gaussian noise with standard deviation ``std``."""
     if std <= 0:
         return x
     if generator is None:

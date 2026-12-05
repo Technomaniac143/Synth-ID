@@ -105,13 +105,13 @@ def _file_sizes(x: torch.Tensor, xa: torch.Tensor, qualities: Iterable[int]) -> 
     return out
 
 
-def evaluate(protect_fn: ProtectFn, dataset, *, transforms: Optional[List[Transform]] = None,
+def evaluate(protect_fn: ProtectFn, dataset, *, transforms: Optional[List[Transform]] = None,  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
              encoders: Optional[Mapping[str, Callable]] = None, device=None, use_lpips: bool = True,
              size_qualities: Iterable[int] = (75, 90, 95), editor: Optional[Callable] = None,
              editor_transforms: Iterable[str] = ("identity", "jpeg_q75"), max_images: Optional[int] = None,
              keep_per_image: bool = False, progress: bool = True) -> Dict[str, Any]:
     """Run the full benchmark. ``protect_fn`` maps a (1, 3, H, W) tensor in [0, 1] (on ``device``)
-    to its protected version; wrap Person A's ``protect`` with :func:`bind_protect`.
+    to its protected version; wrap ``protect.protect`` with :func:`bind_protect`.
     ``dataset`` yields (3, H, W) tensors / PIL images (or tuples whose first item is one)."""
     device = torch.device(device) if device is not None else default_device()
     given = list(transforms) if transforms is not None else default_suite()

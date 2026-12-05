@@ -3,7 +3,7 @@
 Examples::
 
     python -m eval.run --synthetic 4 --encoders toy                 # smoke test, no downloads
-    python -m eval.run --data data/images --protect protect:protect # Person A's protector
+    python -m eval.run --data data/images --protect protect:protect # the real protector
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ def _load_protect(spec: str) -> Callable:
 
 
 def main(argv=None) -> int:
+    """Command-line entry point of the survival benchmark."""
     p = argparse.ArgumentParser(prog="python -m eval.run", description="Protection survival benchmark")
     p.add_argument("--config", help="YAML config (default: configs/default.yaml)")
     p.add_argument("--data", help="image folder (default: data_dir from the config)")

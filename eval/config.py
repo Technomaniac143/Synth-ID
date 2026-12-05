@@ -1,4 +1,4 @@
-"""Load ``configs/default.yaml`` (shared with Person A) on top of built-in defaults."""
+"""Load ``configs/default.yaml`` (shared with protect/ and synthid/) on top of built-in defaults."""
 from __future__ import annotations
 
 import copy
@@ -44,6 +44,7 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def load_config(path: Optional[str] = None) -> Dict[str, Any]:
+    """Load the evaluation config (default configs/default.yaml) over the built-in defaults."""
     p = Path(path) if path else DEFAULT_CONFIG_PATH
     if not p.is_file():
         if path:

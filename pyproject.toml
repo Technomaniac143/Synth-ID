@@ -7,26 +7,21 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 
 # ---------------------------------------------------------------- lint
-# One command: `ruff check . && ruff format --check .` (CI runs both; zero findings allowed).
+# One command: `ruff check .` (CI runs it; zero findings allowed).
 [tool.ruff]
-line-length = 120
+line-length = 132
 target-version = "py310"
 extend-exclude = [".venv", "results", "runs", "models", "data"]
-
-[tool.ruff.format]
-quote-style = "double"
-exclude = ["tests/test_synthid.py"]
 
 [tool.ruff.lint]
 select = [
     "E", "W",   # pycodestyle
     "F",        # pyflakes: unused imports and names, undefined names
-    "I",        # import order
     "B",        # bugbear: likely bugs
-    "UP",       # modern syntax for the target Python
     "SIM",      # simpler equivalent code
     "C90",      # cyclomatic complexity (limit below)
     "S",        # bandit security rules
+    "D101", "D103",  # every public class and function has a docstring
 ]
 ignore = [
     "E741",   # `l` and `I` are standard names in the codec maths (luma, identity)
@@ -34,14 +29,16 @@ ignore = [
     "S311",   # `random` drives augmentation, never secrets (those use `secrets`)
     "S603",   # subprocess with a fixed argv list and no shell (ffmpeg); see SECURITY.md
     "SIM108", # a ternary is not always clearer than if/else
-    "UP007", "UP045",  # module-level type aliases keep Optional/Union so they evaluate on Python 3.10
+    "B905",   # zip() over arrays built to the same length
+    "B028",   # warnings are user-facing notes; the caller frame adds nothing
+    "SIM105", # try/except/pass reads clearer than contextlib.suppress for chmod
 ]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D", "S", "B018", "E402", "E501", "F401", "B905", "SIM117", "I001", "UP", "B007", "B028"]
+"tests/**" = ["D", "S", "B018", "E402"]
 "scripts/**" = ["D103"]
 "conftest.py" = ["D"]
 

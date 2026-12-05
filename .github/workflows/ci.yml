@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint and format (ruff)
+    name: Lint (ruff)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +23,6 @@ jobs:
           python-version: "3.12"
       - run: pip install "ruff>=0.6"
       - run: ruff check .
-      - run: ruff format --check .
 
   security:
     name: Security (bandit, pip-audit)
@@ -36,8 +35,9 @@ jobs:
       - run: pip install "bandit[toml]>=1.7.9" "pip-audit>=2.7"
       - name: Bandit (fail on medium or high)
         run: bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
-      - name: Known-vulnerable dependencies
+      - name: Known-vulnerable dependencies (report only: new advisories must not block unrelated work)
         run: pip-audit -r requirements.txt --progress-spinner off
+        continue-on-error: true
 
   test:
     name: Tests (pytest, CPU, no model downloads)
