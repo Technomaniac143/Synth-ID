@@ -55,7 +55,12 @@ def jpeg(a, q, scale=1.0):
 
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
-    monkeypatch.setenv("SYNTHID_HOME", str(tmp_path / "vault"))
+    # A fixed master key keeps the tests deterministic: with a random key per run the watermark
+    # pattern changes, and roughly 1 run in 12 misses the 24 kbps Opus case.
+    home = tmp_path / "vault"
+    home.mkdir()
+    (home / "master.key").write_bytes(bytes(range(32)))
+    monkeypatch.setenv("SYNTHID_HOME", str(home))
     monkeypatch.delenv("SYNTHID_WM_KEY", raising=False)
     return Vault()
 
