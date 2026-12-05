@@ -79,3 +79,22 @@ def test_voice_disruptor_with_mock_encoder():
     bound = np.full_like(x, 0.01)
     d = vd.perturbation(x, bound)
     assert d.shape == x.shape and np.abs(d).max() <= 0.01 + 1e-6 and np.abs(d).max() > 0
+
+
+def test_parse_ensemble():
+    from synthid.disrupt import parse_ensemble
+    assert parse_ensemble(None) == {} and parse_ensemble("") == {}
+    assert parse_ensemble("sd_vae_ft_mse=1, clip_laion_b32=0.5,sdxl_vae") == \
+        {"sd_vae_ft_mse": 1.0, "clip_laion_b32": 0.5, "sdxl_vae": 1.0}
+    assert parse_ensemble({"a": 2}) == {"a": 2.0}
+
+
+def test_image_disruptor_with_ensemble_and_mask():
+    from protect.ensemble import EncoderEnsemble, Member
+    ens = EncoderEnsemble([Member("a", MockVAE(), 1.0), Member("b", MockVAE(), 0.5, "shift", "cosine")])
+    d = ImageDisruptor({"codec": {}}, preset="fast", device="cpu", encoder=ens, tile=64)
+    d.pcfg.iters = 3
+    rgb = natural_image(70, 90)
+    mask = np.full((70, 90), 0.5, np.float32)
+    out = d.perturbation(rgb, 7, mask, seed=1)
+    assert out.shape == (70, 90, 3) and np.abs(out).max() <= 3.5 + 1e-4 and np.abs(out).max() > 0.5

@@ -56,6 +56,21 @@ def load_protect_config(preset: str):
     return ProtectConfig.from_dict(json.loads(p.read_text()))
 
 
+def parse_ensemble(spec) -> Dict[str, float]:
+    """``{"sd_vae_ft_mse": 1, "clip_laion_b32": 0.5}`` or ``"sd_vae_ft_mse=1,clip_laion_b32=0.5"``
+    (a bare name means weight 1) -> dict. Empty / None -> {} (single SD VAE, the default)."""
+    if not spec:
+        return {}
+    if isinstance(spec, dict):
+        return {str(k): float(v) for k, v in spec.items()}
+    out = {}
+    for part in str(spec).split(","):
+        name, _, w = part.strip().partition("=")
+        if name:
+            out[name.strip()] = float(w) if w else 1.0
+    return out
+
+
 class ImageDisruptor:
     """Callable that returns a perturbation for an (H, W, 3) uint8 image.
 
@@ -63,7 +78,8 @@ class ImageDisruptor:
     ``protector(x, eps, codec=...)`` works (the demo passes Person B's random-noise stub)."""
 
     def __init__(self, cfg: Dict, preset: str = "pipeline", device=None, use_codec: bool = True,
-                 tile: int = 512, protector: Optional[Callable] = None, encoder=None):
+                 tile: int = 512, protector: Optional[Callable] = None, encoder=None,
+                 ensemble=None):
         import torch
         from eval.codec import CodecConfig, CodecLayer, identity_codec
 
@@ -77,6 +93,12 @@ class ImageDisruptor:
             self.protector = protect
             self.pcfg = load_protect_config(preset)
             m = cfg.get("models", {})
+            spec = parse_ensemble(ensemble)
+            if encoder is None and spec:
+                from protect.ensemble import EncoderEnsemble
+                encoder = EncoderEnsemble.from_spec(spec, device=self.device)
+                if encoder.skipped:
+                    warnings.warn(f"ensemble members skipped: {sorted(encoder.skipped)}")
             self.encoder = encoder or load_vae_encoder(
                 m.get("vae", "stabilityai/sd-vae-ft-mse"), m.get("vae_subfolder"), self.device,
                 torch.float16 if self.device.type == "cuda" else torch.float32)

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Union
 
 import numpy as np
 from PIL import Image
@@ -35,6 +35,7 @@ N_SYNC = 256
 SMOOTH = 1.0
 SCALES = (1.0, 0.9, 0.8, 0.75, 2 / 3, 0.5, 1.1, 1.25, 1.5, 2.0)
 SYNC_Z_MIN = 6.0
+EXTRA_KEY_Z_MIN = 5.0    # keys after the first (browser keys) must also show a clear sync peak
 
 
 def _rng(key: bytes, label: str) -> np.random.Generator:
@@ -44,13 +45,72 @@ def _rng(key: bytes, label: str) -> np.random.Generator:
 
 
 @dataclass(frozen=True)
+class WebKey:
+    """Key of the browser page (``web/protect.html``). The page derives its cell layout and owner
+    tags with FNV-1a + mulberry32 instead of SHA-256 + PCG64; same tile, cells, sync, ECC and
+    smoothing otherwise. ``WebKey(vault.wm_key.hex())`` is what ``python -m synthid key`` hands
+    to the page; ``DEMO_WEB_KEY`` is the page's built-in public key. The layout seed is 32 bits,
+    so a browser mark identifies an owner but is weaker against forgery than a Python mark."""
+    key: str
+
+
+DEMO_WEB_KEY = WebKey("synthid-demo-key-v1")
+Key = Union[bytes, WebKey]
+
+
+def _fnv1a(s: str) -> int:
+    """32-bit FNV-1a over UTF-16 code units (JavaScript ``charCodeAt``)."""
+    b = s.encode("utf-16-le")
+    h = 2166136261
+    for i in range(0, len(b), 2):
+        h ^= b[i] | (b[i + 1] << 8)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _mulberry32(seed: int):
+    """Bit-exact port of the page's ``rng(seed)``: floats in [0, 1)."""
+    a = seed & 0xFFFFFFFF
+
+    def imul(x: int, y: int) -> int:
+        return (x * y) & 0xFFFFFFFF
+
+    def nxt() -> float:
+        nonlocal a
+        a = (a + 0x6D2B79F5) & 0xFFFFFFFF
+        t = imul(a ^ (a >> 15), 1 | a)
+        t = ((t + imul(t ^ (t >> 7), 61 | t)) & 0xFFFFFFFF) ^ t
+        return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296.0
+    return nxt
+
+
+def web_owner_tag(key: WebKey, owner: str) -> int:
+    """Owner tag the browser page embeds for ``owner`` (its ``tagFor``)."""
+    return _fnv1a(key.key + "|owner|" + (owner.strip().lower() or "synth-id user"))
+
+
+@dataclass(frozen=True)
 class Layout:
     chips: np.ndarray        # (GRID, GRID) +-1
     bit_of: np.ndarray       # (GRID, GRID) coded-bit index, -1 for sync cells
 
 
+def _web_layout(key: WebKey) -> Layout:
+    r = _mulberry32(_fnv1a(key.key + "|layout"))
+    chips = np.array([-1.0 if r() < 0.5 else 1.0 for _ in range(GRID * GRID)])
+    perm = list(range(GRID * GRID))
+    for i in range(len(perm) - 1, 0, -1):                          # Fisher-Yates, as in the page
+        j = int(r() * (i + 1))
+        perm[i], perm[j] = perm[j], perm[i]
+    bit_of = np.full(GRID * GRID, -1, dtype=np.int64)
+    bit_of[np.array(perm[N_SYNC:])] = np.arange(GRID * GRID - N_SYNC) % payload.N_CODED
+    return Layout(chips.reshape(GRID, GRID), bit_of.reshape(GRID, GRID))
+
+
 @lru_cache(maxsize=8)
-def layout(key: bytes) -> Layout:
+def layout(key: Key) -> Layout:
+    if isinstance(key, WebKey):
+        return _web_layout(key)
     g = _rng(key, "image-layout")
     chips = g.choice(np.array([-1.0, 1.0]), size=(GRID, GRID))
     perm = g.permutation(GRID * GRID)
@@ -206,27 +266,42 @@ def estimate_scale(rgb: np.ndarray) -> Optional[float]:
     return est[0] if est else None
 
 
-def detect_frames(frames: Sequence[np.ndarray], key: bytes, scales: Iterable[float] = SCALES) -> Dict:
+def detect_frames(frames: Sequence[np.ndarray], key: Union[Key, Sequence[Key]],
+                  scales: Iterable[float] = SCALES) -> Dict:
     """Blind detection over one or more frames of the same size (video: summing frames adds up
     the temporally constant pattern while moving content averages out). The resize search runs
-    on the first few frames; the best candidates are then re-folded over all frames."""
+    on the first few frames; the best candidates are then re-folded over all frames.
+
+    ``key`` may be a list of keys (e.g. the vault key and browser keys): the folded residuals do
+    not depend on the key, so each extra key only costs a sync correlation and a Viterbi decode.
+    The result's ``key_index`` says which key matched (or scored best)."""
+    keys = [key] if isinstance(key, (bytes, WebKey)) else list(key)
     scales = list(scales)
     for est in estimate_scales(frames[0]):
         if all(abs(est - s) > 0.01 for s in scales):
             scales = [est] + scales
     probe = frames[:3]
+    folded = [(s, sum(folded_residual(f, s) for f in probe)) for s in scales]
     tried: List[Dict] = []
-    for s in scales:
-        F = sum(folded_residual(f, s) for f in probe)
-        z, _, _ = _sync(F, key)
-        tried.append({"scale": s, "z": z, "F": F})
+    for ki, k in enumerate(keys):
+        cand = sorted(({"scale": s, "z": _sync(F, k)[0], "F": F, "ki": ki} for s, F in folded),
+                      key=lambda t: -t["z"])
+        tried.extend(cand[:3])                                     # strongest sync peaks per key
     tried.sort(key=lambda t: -t["z"])
+    full: Dict[float, np.ndarray] = {}
     best = None
-    for t in tried[:3]:                                            # strongest sync peaks first
-        F = t["F"] if len(frames) <= len(probe) else t["F"] + sum(folded_residual(f, t["scale"]) for f in frames[len(probe):])
-        res = detect_folded(F, key)
+    for t in tried:
+        F = t["F"]
+        if len(frames) > len(probe):
+            if t["scale"] not in full:
+                full[t["scale"]] = F + sum(folded_residual(f, t["scale"]) for f in frames[len(probe):])
+            F = full[t["scale"]]
+        res = detect_folded(F, keys[t["ki"]])
         res["scale"] = round(t["scale"], 4)
         res["frames_used"] = len(frames)
+        res["key_index"] = t["ki"]
+        if res["detected"] and t["ki"] > 0 and t["z"] < EXTRA_KEY_Z_MIN:
+            res.update(detected=False, owner_tag=None)              # keep false positives at one key's rate
         if res["detected"]:
             return res
         if best is None:
@@ -235,5 +310,5 @@ def detect_frames(frames: Sequence[np.ndarray], key: bytes, scales: Iterable[flo
     return best
 
 
-def detect(rgb: np.ndarray, key: bytes, scales: Iterable[float] = SCALES) -> Dict:
+def detect(rgb: np.ndarray, key: Union[Key, Sequence[Key]], scales: Iterable[float] = SCALES) -> Dict:
     return detect_frames([rgb], key, scales)

@@ -3,6 +3,7 @@
   python -m synthid protect photo.jpg clip.mp4 voice.wav --owner "kamesh"
   python -m synthid verify photo.protected.jpg
   python -m synthid records list | delete --id ID | delete --owner NAME | purge
+  python -m synthid key                      # watermark key for web/protect.html
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ def main(argv=None) -> int:
     p.add_argument("--voice-disrupt", choices=["auto", "on", "off"])
     p.add_argument("--preset", help="configs/protect/<preset>.json: fast | pipeline | codec_eot | baseline")
     p.add_argument("--no-codec", action="store_true", help="identity codec in the PGD loop (ablation)")
+    p.add_argument("--ensemble", help="attack several encoders, e.g. sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5")
     p.add_argument("--crf", type=int, dest="video_crf")
     p.add_argument("--retention-days", type=float)
     p.add_argument("--delete-original", action="store_true", help="delete each input after it is protected")
@@ -46,6 +48,8 @@ def main(argv=None) -> int:
     r.add_argument("--owner")
     r.add_argument("--all", action="store_true", help="list: include expired records")
 
+    sub.add_parser("key", help="print the watermark key for web/protect.html, so verify reads browser marks")
+
     a = ap.parse_args(argv)
     from .pipeline import Settings, protect_file, verify_file
     from .vault import Vault
@@ -57,7 +61,7 @@ def main(argv=None) -> int:
         cfg = load(a.config)
         st = Settings.from_config(cfg, eps_255=a.eps_255, wm_strength_255=a.wm_strength_255, disrupt=a.disrupt,
                                   voice_disrupt=a.voice_disrupt, preset=a.preset, video_crf=a.video_crf,
-                                  retention_days=a.retention_days, device=a.device,
+                                  retention_days=a.retention_days, device=a.device, ensemble=a.ensemble,
                                   delete_original=True if a.delete_original else None,
                                   use_codec=False if a.no_codec else None)
         out_dir = Path(a.out) if a.out and (len(a.files) > 1 or Path(a.out).is_dir()) else None
@@ -92,6 +96,13 @@ def main(argv=None) -> int:
                 rc = 1
                 _print({"file": f, "error": f"{type(e).__name__}: {e}"})
         return rc
+
+    if a.cmd == "key":
+        _print({"web_key": vault.wm_key.hex(), "key_id": vault.wm_key_id,
+                "use": "paste into the 'Watermark key' field of web/protect.html; "
+                       "python -m synthid verify then attributes the browser's marks to this vault",
+                "keep_private": "anyone holding this key can read your marks and forge new ones"})
+        return 0
 
     if a.action == "list":
         recs = vault.records(include_expired=a.all)

@@ -28,7 +28,7 @@ import time
 import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -45,6 +45,8 @@ class Settings:
     disrupt: str = "auto"              # auto | on | off   (auto: images if torch, video if CUDA)
     preset: str = "pipeline"           # configs/protect/<preset>.json (fast | pipeline | ...)
     use_codec: bool = True             # Person B's codec layer in the PGD loop
+    ensemble: Optional[Any] = None     # encoders attacked jointly, e.g. "sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5"
+                                       # (protect/ensemble.py REGISTRY); None = the single SD VAE
     tile: int = 512                    # PGD tile size (constant memory for large images)
     audio_wm_snr_db: float = -18.0     # audio mark level relative to the host, per band cell
     audio_disrupt_snr_db: float = -20.0
@@ -95,10 +97,12 @@ def _want_disrupt(st: Settings, modality: str) -> bool:
 
 
 def get_image_disruptor(st: Settings, cfg: Dict, protector=None):
-    key = ("img", st.preset, st.use_codec, st.tile, st.device, id(protector))
+    from .disrupt import ImageDisruptor, parse_ensemble
+    ens = parse_ensemble(st.ensemble)
+    key = ("img", st.preset, st.use_codec, st.tile, st.device, id(protector), tuple(sorted(ens.items())))
     if key not in _DISRUPTORS:
-        from .disrupt import ImageDisruptor
-        _DISRUPTORS[key] = ImageDisruptor(cfg, st.preset, st.device, st.use_codec, st.tile, protector)
+        _DISRUPTORS[key] = ImageDisruptor(cfg, st.preset, st.device, st.use_codec, st.tile, protector,
+                                          ensemble=ens)
     return _DISRUPTORS[key]
 
 
@@ -319,6 +323,42 @@ def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
     return report
 
 
+SCHEMES = ("python", "browser", "browser-demo")
+
+
+def frame_keys(vault: Vault) -> List:
+    """Keys tried on images and video frames, in order: the vault key (Python pipeline), the same
+    key as the browser page uses it (``python -m synthid key``), and the page's public demo key."""
+    return [vault.wm_key, wm_image.WebKey(vault.wm_key.hex()), wm_image.DEMO_WEB_KEY]
+
+
+def _attribute(res: Dict, vault: Vault, path: Path) -> Dict:
+    """Map a recovered owner tag to owner names and records, according to the scheme that found it."""
+    tag, scheme = res.get("owner_tag"), res.get("scheme", "python")
+    if tag is None:
+        return res
+    if scheme == "python":
+        recs = vault.find(owner_tag=tag)
+        res["owners"] = sorted({r["owner"] for r in recs})
+        h = sha256_file(path)
+        exact = [r["id"] for r in recs if r["sha256"] == h]
+        res["exact_file_record"] = exact[0] if exact else None
+        res["note"] = ("unmodified protected file" if exact else
+                       "owner ID recovered from a modified / re-encoded copy") if recs else \
+            "valid owner ID, but no record in this vault (other key holder, or record deleted)"
+        return res
+    key = frame_keys(vault)[SCHEMES.index(scheme)]
+    names = {r["owner"] for r in vault.records(include_expired=True)} | {""}
+    res["owners"] = sorted(n or "(no name given)" for n in names if wm_image.web_owner_tag(key, n) == tag)
+    res["exact_file_record"] = None
+    res["note"] = ("marked in the browser page with this vault's key" if scheme == "browser" else
+                   "marked in the browser page with its public demo key: shows the file passed through "
+                   "Synth-ID, but anyone can make this mark, so it is not proof of ownership")
+    if not res["owners"]:
+        res["note"] += "; the owner name is not one this vault knows"
+    return res
+
+
 def verify_file(path, vault: Optional[Vault] = None, cfg: Optional[Dict] = None) -> Dict:
     vault = vault or Vault()
     path = Path(path)
@@ -326,21 +366,26 @@ def verify_file(path, vault: Optional[Vault] = None, cfg: Optional[Dict] = None)
     key = vault.wm_key
     if modality == "image":
         rgb, _ = media_io.read_image(path)
-        res = wm_image.detect(rgb, key)
+        res = wm_image.detect(rgb, frame_keys(vault))
+        res["scheme"] = SCHEMES[res.pop("key_index")]
     elif modality == "audio":
         x, sr = media_io.read_audio(path, sr=wm_audio.SR, mono=True)
         res = wm_audio.detect(x, sr, key)
+        res["scheme"] = "python"
     else:
         info = media_io.video_info(path)
         n = int(np.clip(96 * (640 * 480) / (info.width * info.height), 12, 96))   # ~90 MB of frames max
         frames = media_io.sample_frames(path, n=n)
-        res = wm_image.detect_frames(frames, key)
+        res = wm_image.detect_frames(frames, frame_keys(vault))
+        res["scheme"] = SCHEMES[res.pop("key_index")]
         if info.has_audio:
             x, sr = media_io.read_audio(path, sr=wm_audio.SR, mono=True)
             a = wm_audio.detect(x, sr, key)
             res["audio"] = a
             if res["detected"] and a["detected"]:
                 res["binding"] = "match" if a["owner_tag"] == res["owner_tag"] else "MISMATCH (possible audio/video swap)"
+            elif res["detected"] and res["scheme"] != "python":
+                res["binding"] = "frames marked in the browser page (it does not mark audio)"
             elif res["detected"]:
                 res["binding"] = "only the video track carries the mark: audio replaced (possible voice swap)"
             elif a["detected"]:
@@ -351,16 +396,8 @@ def verify_file(path, vault: Optional[Vault] = None, cfg: Optional[Dict] = None)
             if not res["detected"] and a["detected"]:
                 res["owner_tag"] = a["owner_tag"]
                 res["detected"] = True
+                res["scheme"] = "python"
         else:
             res["binding"] = "no audio track"
     res = {"file": str(path), "modality": modality, "format": detail, **res}
-    if res.get("owner_tag") is not None:
-        recs = vault.find(owner_tag=res["owner_tag"])
-        res["owners"] = sorted({r["owner"] for r in recs})
-        h = sha256_file(path)
-        exact = [r["id"] for r in recs if r["sha256"] == h]
-        res["exact_file_record"] = exact[0] if exact else None
-        res["note"] = ("unmodified protected file" if exact else
-                       "owner ID recovered from a modified / re-encoded copy") if recs else \
-            "valid owner ID, but no record in this vault (other key holder, or record deleted)"
-    return res
+    return _attribute(res, vault, path)

@@ -279,3 +279,29 @@ def test_cli_roundtrip(tmp_path, monkeypatch):
     assert main(["verify", str(src)]) == 2                         # unprotected: not detected
     assert main(["records", "delete", "--owner", "kamesh"]) == 0
     assert Vault(tmp_path / "vault").records() == []
+
+
+# ----------------------------------------------------------------------------- browser page keys
+
+def test_web_rng_and_tags_match_the_page():
+    """Reference values from web/protect.html's own hashStr / rng, run in Node."""
+    assert wm_image._fnv1a("") == 2166136261 and wm_image._fnv1a("a") == 0xE40C292C
+    r = wm_image._mulberry32(0)
+    assert [round(r(), 10) for _ in range(3)] == [0.2664292087, 0.0003297457, 0.2232720274]
+    lay = wm_image.layout(wm_image.DEMO_WEB_KEY)
+    assert (lay.bit_of < 0).sum() == wm_image.N_SYNC and set(np.unique(lay.chips)) == {-1.0, 1.0}
+
+
+def test_verify_reads_browser_marks(tmp_path, vault):
+    img = natural_image()
+    Image.fromarray(img).save(tmp_path / "src.png")
+    protect_file(tmp_path / "src.png", "Alice", tmp_path / "py.png", vault=vault)        # "Alice" known to the vault
+    for wk, scheme in ((wm_image.WebKey(vault.wm_key.hex()), "browser"), (wm_image.DEMO_WEB_KEY, "browser-demo")):
+        marked = wm_image.embed(img, wm_image.web_owner_tag(wk, "Alice"), wk, 3.0)
+        (tmp_path / "b.jpg").write_bytes(jpeg(marked, 70))
+        r = verify_file(tmp_path / "b.jpg", vault=vault)
+        assert r["detected"] and r["scheme"] == scheme and r["owners"] == ["Alice"], r
+    r = verify_file(tmp_path / "py.png", vault=vault)
+    assert r["scheme"] == "python" and r["owners"] == ["Alice"]
+    (tmp_path / "u.jpg").write_bytes(jpeg(img, 70))
+    assert not verify_file(tmp_path / "u.jpg", vault=vault)["detected"]

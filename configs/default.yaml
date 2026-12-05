@@ -47,6 +47,7 @@ synthid:                 # end-to-end pipeline (synthid/pipeline.py Settings)
   disrupt: auto          # auto: images whenever torch is installed, video only with CUDA
   preset: pipeline       # configs/protect/pipeline.json (GPU) | fast (CPU) | codec_eot | baseline
   use_codec: true        # Person B's CodecLayer inside Person A's PGD loop
+  ensemble: null         # e.g. "sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5" (protect/ensemble.py); null = SD VAE only
   tile: 512              # PGD tile size; constant memory for large images
   audio_wm_snr_db: -18   # audio mark level per time-frequency cell, relative to the host
   audio_disrupt_snr_db: -20

@@ -76,6 +76,12 @@ python -m synthid verify photo.protected.jpg some_reupload.png
 # 🗄️ Encrypted verification records
 python -m synthid records list
 python -m synthid records delete --owner "your name"
+
+# 🧠 Attack several AI encoders at once (better transfer to unseen models)
+python -m synthid protect photo.jpg --owner "your name" --ensemble sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5
+
+# 🔑 Key for the browser page, so verify attributes its marks to you
+python -m synthid key
 ```
 
 ### Or click
@@ -174,6 +180,13 @@ flowchart LR
 
 For **video**, it reports whether frames and audio carry the same owner (`match`), or only one of them: a sign of a face or voice swap.
 
+`verify` also reads marks made by **`web/protect.html`**. Its `scheme` field says which kind it found:
+- **`python`:** made by the Python pipeline.
+- **`browser`:** made in the page with your key from `python -m synthid key`.
+- **`browser-demo`:** made in the page with its public demo key. That shows the file passed through Synth-ID, but anyone can make this mark, so it isn't proof of ownership.
+
+The page's pattern layout comes from a 32-bit seed, so its marks are easier to forge than Python marks.
+
 ---
 
 ## 📊 Measured results
@@ -203,6 +216,7 @@ All in `configs/default.yaml`, `synthid:` section.
 | `wm_strength_255` | `3` | Watermark share of the budget; PGD gets the rest |
 | `disrupt` | `auto` | `auto`: PGD for images when torch is installed, for video only with CUDA · `on` · `off` |
 | `preset` | `pipeline` | `configs/protect/<preset>.json`: `pipeline` (GPU) · `fast` (CPU) · `codec_eot` · `baseline` |
+| `ensemble` | `null` | Encoders attacked jointly, e.g. `sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5` (see `protect/ensemble.py`); `null` = SD VAE only |
 | `video_crf` | `18` | x264/x265 quality for protected video |
 | `video_min_bpp` | `0.03` | Bitrate floor so the mark survives |
 | `retention_days` | `365` | Record expiry |

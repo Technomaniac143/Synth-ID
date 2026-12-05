@@ -200,6 +200,8 @@ def protect(
         bound = (cfg.eps * mask).expand_as(x)
     else:
         bound = torch.full_like(x, cfg.eps)
+    if hasattr(encoder, "loss_and_grad"):                  # protect.ensemble.EncoderEnsemble
+        return _protect_ensemble(x, codec, cfg, encoder, bound, return_info, squeeze)
 
     gen = torch.Generator().manual_seed(cfg.seed)
     t0 = time.perf_counter()
@@ -281,4 +283,75 @@ def protect(
         if target_latent is not None:
             info["target_dist_l2_before"] = _dist(z_orig, _match(target_latent, z_orig), "l2").tolist()
             info["target_dist_l2_after"] = _dist(z_adv, _match(target_latent, z_adv), "l2").tolist()
+    return out, info
+
+
+def _protect_ensemble(x: torch.Tensor, codec, cfg: ProtectConfig, ens, bound: torch.Tensor,
+                      return_info: bool, squeeze: bool):
+    """PGD against several encoders at once (``protect.ensemble.EncoderEnsemble``).
+
+    Same loop as the single-encoder path (budget, mask, EoT, codec, step schedule, gradient
+    smoothing, rate penalty); the loss is the ensemble's normalised, per-member balanced
+    objective (each member's mode / distance comes from the ensemble, not from ``cfg.mode``).
+    The ensemble gives dL/dy at the codec output y; it is pulled back through codec and
+    augmentation to delta with one extra backward pass."""
+    from .targets import make_target_image
+
+    device = x.device
+    B, _, H, W = x.shape
+    gen = torch.Generator().manual_seed(cfg.seed)
+    t0 = time.perf_counter()
+    ens.setup(x, make_target_image(cfg.target, H, W, device=device, seed=cfg.seed))
+
+    base_step = cfg.step_size if cfg.step_size is not None else cfg.eps / 10
+    delta = (torch.rand(x.shape, generator=gen) * 2 - 1).to(device) * bound * 0.5 if cfg.random_start \
+        else torch.zeros_like(x)
+    delta = (x + delta).clamp(0, 1) - x
+    use_aug = cfg.resize_range is not None or cfg.max_shift > 0
+    history, member_hist = [], {n: [] for n in ens.names}
+    for i in range(cfg.iters):
+        delta.requires_grad_(True)
+        grad = torch.zeros_like(x)
+        sums = {n: 0.0 for n in ens.names}
+        for _ in range(cfg.eot_samples):
+            q = None
+            if cfg.quality_range is not None:
+                lo, hi = cfg.quality_range
+                q = lo + (hi - lo) * torch.rand(1, generator=gen).item()
+            aug = _sample_aug(cfg, H, W, gen) if use_aug else (lambda t: t)
+            y = _call_codec(codec, aug(x + delta), q)
+            with torch.no_grad():
+                ref = aug(x) if use_aug else None
+            g_y, losses = ens.loss_and_grad(y, ref)
+            g, = torch.autograd.grad(y, delta, grad_outputs=g_y.to(y.dtype),
+                                     retain_graph=cfg.rate_weight > 0)
+            if cfg.rate_weight > 0:
+                g = g + torch.autograd.grad(cfg.rate_weight * _rate_proxy(delta), delta)[0]
+            grad += g
+            for n, v in losses.items():
+                sums[n] += v / cfg.eot_samples
+
+        with torch.no_grad():
+            if cfg.grad_smooth:
+                k = cfg.grad_smooth
+                grad = F.avg_pool2d(grad, k, stride=1, padding=k // 2, count_include_pad=False)
+            delta = delta.detach() - _step_at(cfg, base_step, i) * grad.sign()
+            delta = torch.maximum(torch.minimum(delta, bound), -bound)
+            delta = (x + delta).clamp(0, 1) - x
+        w = ens.weights()
+        history.append(sum(w[n] * v for n, v in sums.items()))
+        for n, v in sums.items():
+            member_hist[n].append(v)
+        if cfg.log_every and (i % cfg.log_every == 0 or i == cfg.iters - 1):
+            print(f"[protect] iter {i + 1}/{cfg.iters} " + " ".join(f"{n} {v:.4f}" for n, v in sums.items()))
+
+    x_adv = (x + delta).clamp(0, 1).detach()
+    out = x_adv.squeeze(0) if squeeze else x_adv
+    if not return_info:
+        return out
+    info: Dict[str, Any] = {
+        "config": cfg.to_dict(), "loss_history": history, "member_loss_history": member_hist,
+        "weights": ens.weights(), "members": ens.measure(x_adv), "skipped": dict(ens.skipped),
+        "seconds": time.perf_counter() - t0, "linf": delta.abs().max().item(),
+    }
     return out, info
