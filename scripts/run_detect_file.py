@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,9 +25,13 @@ from detect import Session, build_detectors, load_config  # noqa: E402
 
 
 def load_audio(path: str, sr: int) -> np.ndarray:
+    """Decode the file's audio to mono float32 at ``sr`` Hz; empty if ffmpeg is missing or fails."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return np.zeros(0, dtype=np.float32)
     try:
         out = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+            [ffmpeg, "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
             capture_output=True, check=True).stdout
     except (FileNotFoundError, subprocess.CalledProcessError):
         return np.zeros(0, dtype=np.float32)

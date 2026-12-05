@@ -5,6 +5,7 @@ and prints each event as it arrives with how late it is.
 """
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -16,13 +17,20 @@ import websockets
 PATH, URL, FPS = sys.argv[1], "ws://127.0.0.1:8765/ws", 3
 
 
+def _ffmpeg() -> str:
+    exe = shutil.which("ffmpeg")
+    if exe is None:
+        sys.exit("ffmpeg not found on PATH")
+    return exe
+
+
 def audio(path):
-    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+    out = subprocess.run([_ffmpeg(), "-v", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                          capture_output=True, check=True).stdout
     return np.frombuffer(out, "<f4")
 
 
-async def main():
+async def main():  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
     pcm = audio(PATH)
     cap = cv2.VideoCapture(PATH)
     src_fps = cap.get(cv2.CAP_PROP_FPS)

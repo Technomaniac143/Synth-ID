@@ -23,7 +23,9 @@ def detect_modality(path) -> Tuple[str, str]:
             frames = getattr(im, "n_frames", 1)
         if fmt in IMAGE_FORMATS and (frames == 1 or fmt in ("JPEG", "MPO")):
             return "image", fmt
-    except Exception:
+    except (OSError, ValueError, SyntaxError):
+        # Not an image Pillow can read: fall through to ffprobe. DecompressionBombError is
+        # deliberately not caught, so an oversized image is refused rather than probed further.
         pass
     if not media_io.have_ffmpeg():
         raise RuntimeError("video/audio input needs ffmpeg and ffprobe on PATH")

@@ -57,6 +57,7 @@ def carriers(key: bytes) -> np.ndarray:
 
 @lru_cache(maxsize=16)
 def block(key: bytes, tag: int) -> np.ndarray:
+    """One watermark block: sync carrier plus the coded owner bits spread over carriers."""
     pn = carriers(key)
     code = 2.0 * payload.encode_owner(tag) - 1.0
     data = (code[:, None] * pn[1:]).sum(0) / np.sqrt(payload.N_CODED)
@@ -96,6 +97,7 @@ def watermark_signal(x: np.ndarray, sr: int, tag: int, key: bytes, snr_db: float
 
 
 def embed(x: np.ndarray, sr: int, tag: int, key: bytes, snr_db: float = -18.0) -> np.ndarray:
+    """Embed the owner tag in audio, scaled ``snr_db`` below the host signal."""
     x2 = x if x.ndim == 2 else x[:, None]
     w = watermark_signal(x2, sr, tag, key, snr_db)
     out = np.clip(x2 + w[:, None], -1.0, 1.0).astype(np.float32)
@@ -114,6 +116,7 @@ def _whiten(y16: np.ndarray) -> np.ndarray:
 
 
 def detect(x: np.ndarray, sr: int, key: bytes) -> Dict:
+    """Look for the watermark in audio and decode the owner tag."""
     y = _to_mono16(x, sr)
     if len(y) < BLOCK:
         return {"detected": False, "owner_tag": None, "sync_z": 0.0, "bit_error_rate": 0.5,

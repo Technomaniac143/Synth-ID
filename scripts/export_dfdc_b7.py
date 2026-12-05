@@ -15,6 +15,7 @@ from torch import nn
 
 
 class DeepFakeClassifier(nn.Module):
+    """EfficientNet-B7 face classifier of the DFDC-winning solution, for ONNX export."""
     def __init__(self):
         super().__init__()
         self.encoder = timm.create_model("tf_efficientnet_b7_ns", pretrained=False)

@@ -91,6 +91,7 @@ def web_owner_tag(key: WebKey, owner: str) -> int:
 
 @dataclass(frozen=True)
 class Layout:
+    """Watermark grid layout: the +-1 chip per cell and which coded bit it carries."""
     chips: np.ndarray        # (GRID, GRID) +-1
     bit_of: np.ndarray       # (GRID, GRID) coded-bit index, -1 for sync cells
 
@@ -109,6 +110,7 @@ def _web_layout(key: WebKey) -> Layout:
 
 @lru_cache(maxsize=8)
 def layout(key: Key) -> Layout:
+    """Key-dependent layout of the watermark grid."""
     if isinstance(key, WebKey):
         return _web_layout(key)
     g = _rng(key, "image-layout")
@@ -150,6 +152,7 @@ def _sync_pattern(key: bytes) -> np.ndarray:
 
 
 def tiled(pattern: np.ndarray, h: int, w: int) -> np.ndarray:
+    """Tile a square pattern to cover an h x w image."""
     t = pattern.shape[0]
     reps = (-(-h // t), -(-w // t))
     return np.tile(pattern, reps)[:h, :w]
@@ -225,6 +228,7 @@ def _soft_bits(F: np.ndarray, key: bytes, dy: int, dx: int) -> np.ndarray:
 
 
 def detect_folded(F: np.ndarray, key: bytes) -> Dict:
+    """Decode the owner tag from a folded watermark tile (all tiles summed onto one)."""
     z, dy, dx = _sync(F, key)
     tag, ber = payload.decode_owner(_soft_bits(F, key, dy, dx))
     return {"detected": tag is not None, "owner_tag": tag, "sync_z": round(z, 2),
@@ -262,6 +266,7 @@ def estimate_scales(rgb: np.ndarray, k: int = 4) -> List[float]:
 
 
 def estimate_scale(rgb: np.ndarray) -> Optional[float]:
+    """Best single scale estimate of a resized image, or ``None``."""
     est = estimate_scales(rgb, 1)
     return est[0] if est else None
 
@@ -311,4 +316,5 @@ def detect_frames(frames: Sequence[np.ndarray], key: Union[Key, Sequence[Key]],
 
 
 def detect(rgb: np.ndarray, key: Union[Key, Sequence[Key]], scales: Iterable[float] = SCALES) -> Dict:
+    """Detect the owner ID in one image, trying several scales."""
     return detect_frames([rgb], key, scales)

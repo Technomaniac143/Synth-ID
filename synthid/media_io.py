@@ -32,10 +32,12 @@ FFPROBE = _find_tool("ffprobe") or "ffprobe"
 
 
 def have_ffmpeg() -> bool:
+    """True if both ffmpeg and ffprobe were found."""
     return _find_tool("ffmpeg") is not None and _find_tool("ffprobe") is not None
 
 
 def run(cmd: List[str], input: Optional[bytes] = None) -> bytes:
+    """Run a command and return stdout; raise with the tail of stderr on failure."""
     p = subprocess.run(cmd, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
         raise RuntimeError(f"{Path(cmd[0]).name} failed ({p.returncode}): {p.stderr.decode(errors='replace')[-800:]}")
@@ -43,6 +45,7 @@ def run(cmd: List[str], input: Optional[bytes] = None) -> bytes:
 
 
 def probe(path) -> Dict:
+    """Return ffprobe's JSON description of a media file."""
     out = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)])
     return json.loads(out)
 
@@ -51,6 +54,7 @@ def probe(path) -> Dict:
 
 @dataclass
 class ImageInfo:
+    """Source image facts kept for re-encoding: format, size, JPEG tables, subsampling, ICC."""
     format: str                       # "JPEG", "PNG", "WEBP", ...
     size: Tuple[int, int]
     qtables: Optional[Dict] = None    # JPEG quantisation tables of the source
@@ -59,6 +63,7 @@ class ImageInfo:
 
 
 def read_image(path) -> Tuple[np.ndarray, ImageInfo]:
+    """Read an image as RGB uint8 plus the facts needed to re-encode it faithfully."""
     with Image.open(path) as im:
         fmt = im.format or "PNG"
         info = ImageInfo(fmt, im.size, icc=im.info.get("icc_profile"))
@@ -103,6 +108,7 @@ def encode_image(rgb: np.ndarray, info: ImageInfo, fmt: Optional[str] = None, qu
 # ----------------------------------------------------------------------------- audio
 
 def audio_params(meta: Dict) -> Optional[Dict]:
+    """Sample rate, channels and codec of the first audio stream, or ``None``."""
     for s in meta.get("streams", []):
         if s.get("codec_type") == "audio":
             return {"sr": int(s.get("sample_rate", 44100)), "channels": int(s.get("channels", 1)),
@@ -151,6 +157,7 @@ def write_audio(path, x: np.ndarray, sr: int, codec: Optional[str] = None, bit_r
 
 @dataclass
 class VideoInfo:
+    """Video stream facts: size, frame rate, frame count, rotation and codec."""
     width: int
     height: int
     fps: float
@@ -187,6 +194,7 @@ def stream_rotation(v: Dict) -> int:
 
 
 def video_info(path) -> VideoInfo:
+    """Probe the first real video stream (attached cover art is skipped)."""
     meta = probe(path)
     v = next(s for s in meta["streams"] if s.get("codec_type") == "video"
              and not s.get("disposition", {}).get("attached_pic"))

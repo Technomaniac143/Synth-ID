@@ -35,10 +35,12 @@ def crc16(bits: np.ndarray) -> int:
 
 
 def int_to_bits(v: int, n: int) -> np.ndarray:
+    """Big-endian ``n``-bit array of an integer."""
     return np.array([(v >> (n - 1 - i)) & 1 for i in range(n)], dtype=np.uint8)
 
 
 def bits_to_int(bits: np.ndarray) -> int:
+    """Integer from a big-endian bit array."""
     v = 0
     for b in bits:
         v = (v << 1) | int(b)
@@ -61,6 +63,7 @@ for _s in range(_NSTATES):
 
 
 def conv_encode(bits: np.ndarray) -> np.ndarray:
+    """Convolutional encoding (rate 1/2) with tail bits, for the owner-ID payload."""
     bits = np.concatenate([bits.astype(np.uint8), np.zeros(K - 1, np.uint8)])
     s, out = 0, []
     for b in bits:

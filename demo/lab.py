@@ -3,9 +3,9 @@
     python demo/lab.py [--port 7861] [--share]   (lab: metrics, attacks, survival curves, AI-edit test)
 
 The Protect button runs the integrated pipeline (synthid.protect_image_array): owner-ID
-watermark with ECC, then Person A's PGD with Person B's codec layer in the loop, inside one
+watermark with ECC, then the protect/ PGD with the eval/ codec layer in the loop, inside one
 total L-inf budget. Extra tabs protect any image / video / audio file end to end and verify
-ownership of (possibly re-encoded) media. Uses Person A's ``protect()`` when it imports,
+ownership of (possibly re-encoded) media. Uses ``protect.protect()`` when it imports,
 otherwise the random-noise stub. Model-based checks (SD VAE, SD img2img) download weights on first use.
 Images move between steps as exact 8-bit arrays in ``gr.State`` and are displayed as PNG, so the
 UI never re-compresses the perturbation (Gradio's default display format is lossy WebP).
@@ -28,11 +28,11 @@ import pandas as pd  # noqa: E402
 import torch  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from eval import bind_protect, codec_layer, evaluate, fake_protect, identity_codec, load_config  # noqa: E402
+from eval import bind_protect, evaluate, fake_protect, load_config  # noqa: E402
 from eval._ops import default_device  # noqa: E402
 from eval.metrics import linf_255, psnr, rms_255, ssim  # noqa: E402
 from eval.plots import plot_survival  # noqa: E402
-from eval.transforms import default_suite, encode, pil_to_tensor, quantize, to_pil  # noqa: E402
+from eval.transforms import default_suite, encode, pil_to_tensor, to_pil  # noqa: E402
 from synthid import Settings, Vault, protect_file, protect_image_array, verify_file  # noqa: E402
 from synthid import wm_image  # noqa: E402
 from synthid.pipeline import get_image_disruptor  # noqa: E402
@@ -45,10 +45,10 @@ STUB = "Random-noise stub (baseline)"
 
 def _load_protectors():
     try:
-        from protect import protect as impl  # Person A's module
-        return {"Person A protect()": impl, STUB: fake_protect}, ""
+        from protect import protect as impl  # the real PGD engine
+        return {"PGD protect()": impl, STUB: fake_protect}, ""
     except Exception as e:  # not written yet, or failing to import
-        return {STUB: fake_protect}, f"Person A's `protect()` is not importable yet ({type(e).__name__}); using the stub."
+        return {STUB: fake_protect}, f"`protect()` is not importable ({type(e).__name__}); using the stub."
 
 
 PROTECTORS, PROTECT_NOTE = _load_protectors()
@@ -112,6 +112,7 @@ def _vault() -> Vault:
 
 
 def do_protect(img, eps_255, method, use_codec, owner="demo", wm_strength=3.0, preset="fast"):
+    """Protect an uploaded image with the chosen method and return previews, metrics and state."""
     if img is None:
         raise gr.Error("Upload an image first.")
     x = prepare(img)
@@ -147,6 +148,7 @@ def do_protect(img, eps_255, method, use_codec, owner="demo", wm_strength=3.0, p
 
 
 def do_protect_file(file, owner, eps_255, wm_strength, disrupt):
+    """Run the full pipeline on an uploaded file and return the protected file and report."""
     if file is None:
         raise gr.Error("Upload a file first.")
     src = Path(file if isinstance(file, str) else file.name)
@@ -158,6 +160,7 @@ def do_protect_file(file, owner, eps_255, wm_strength, disrupt):
 
 
 def do_verify(file):
+    """Read the owner ID and binding report from an uploaded file."""
     if file is None:
         raise gr.Error("Upload a file first.")
     return verify_file(Path(file if isinstance(file, str) else file.name), vault=_vault())
@@ -169,6 +172,7 @@ def _vae_dist(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 def do_attack(state, attack_name, use_vae):
+    """Apply one real-world attack to the original and protected image and compare residuals."""
     x, xa, _ = _unpack(state)
     tc, ta = ATTACKS[attack_name](x), ATTACKS[attack_name](xa)
     r0, r1 = rms_255(x, xa).item(), rms_255(tc, ta).item()
@@ -184,6 +188,7 @@ def do_attack(state, attack_name, use_vae):
 
 
 def do_survival(state, use_vae):
+    """Run the survival benchmark on the current image and return a plot."""
     x, xa, eps = _unpack(state)
     encoders = {"vae": _vae()} if use_vae else {}
     kw = dict(transforms=list(ATTACKS.values()), encoders=encoders, device=DEVICE, use_lpips=False,
@@ -197,6 +202,7 @@ def do_survival(state, use_vae):
 
 
 def do_edit(state, attack_name, prompt, strength, steps, seed):
+    """Edit the attacked original and protected image with SD img2img, side by side."""
     x, xa, _ = _unpack(state)
     tc, ta = ATTACKS[attack_name](x), ATTACKS[attack_name](xa)
     out = _sd()(torch.stack([tc, ta]).to(DEVICE), prompt=prompt, strength=float(strength),
@@ -211,6 +217,7 @@ def _img(label):
 
 
 def build_ui() -> gr.Blocks:
+    """Build the lab UI: protect, attack, survival curves and AI-edit test."""
     with gr.Blocks(title="Protective perturbation demo") as ui:
         gr.Markdown("# Compression-surviving protective perturbation\n"
                     "Protect an image, run real-world attacks on it, and check how much protection survives. "
@@ -288,6 +295,7 @@ def build_ui() -> gr.Blocks:
 
 
 def main(argv=None):
+    """Command-line entry point: parse options and serve the lab."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7861)

@@ -7,7 +7,7 @@ Per file:
   1. route        router.detect_modality -> image | video | audio
   2. preprocess   decode (image whole / video one GOP at a time / audio whole, windowed PGD)
                   + perceptual mask (masks.py)
-  3. protect      disruption (disrupt.py: Person A's PGD + Person B's codec-in-the-loop)
+  3. protect      disruption (disrupt.py: protect/ PGD + eval/ codec-in-the-loop)
                   + redundancy layer: owner-ID watermark with ECC (wm_image / wm_audio)
   4. embed        watermark first, PGD second on the watermarked media, so the PGD is
                   optimised for the exact pixels that ship. Hard total cap:
@@ -26,11 +26,9 @@ import secrets
 import tempfile
 import time
 import warnings
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-
-Progress = Optional[Callable[[float, str], None]]   # progress(fraction 0..1, short text)
 
 import numpy as np
 
@@ -39,14 +37,17 @@ from .masks import LUMA, image_mask
 from .router import detect_modality
 from .vault import Vault, sha256_file
 
+Progress = Optional[Callable[[float, str], None]]   # progress(fraction 0..1, short text)
+
 
 @dataclass
 class Settings:
+    """Pipeline settings: budgets, disruption switches, presets and video options."""
     eps_255: float = 10.0              # total L-inf budget for image/video (PRD: 8-12 /255)
     wm_strength_255: float = 3.0       # part of eps used by the owner-ID watermark
     disrupt: str = "auto"              # auto | on | off   (auto: images if torch, video if CUDA)
     preset: str = "pipeline"           # configs/protect/<preset>.json (fast | pipeline | ...)
-    use_codec: bool = True             # Person B's codec layer in the PGD loop
+    use_codec: bool = True             # eval/ codec layer in the PGD loop
     ensemble: Optional[Any] = None     # encoders attacked jointly, e.g. "sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5"
                                        # (protect/ensemble.py REGISTRY); None = the single SD VAE
     tile: int = 512                    # PGD tile size (constant memory for large images)
@@ -102,6 +103,7 @@ def _want_disrupt(st: Settings, modality: str) -> bool:
 
 
 def get_image_disruptor(st: Settings, cfg: Dict, protector=None):
+    """Return a cached image disruptor for these settings."""
     from .disrupt import ImageDisruptor, parse_ensemble
     ens = parse_ensemble(st.ensemble)
     key = ("img", st.preset, st.use_codec, st.tile, st.device, id(protector), tuple(sorted(ens.items())))
@@ -128,11 +130,13 @@ def _voice_disruptor(st: Settings):
 # ----------------------------------------------------------------------------- metrics
 
 def psnr(a: np.ndarray, b: np.ndarray) -> float:
+    """Peak signal-to-noise ratio in dB for 8-bit images."""
     mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
     return float("inf") if mse == 0 else float(10 * np.log10(255.0 ** 2 / mse))
 
 
 def ssim_luma(a: np.ndarray, b: np.ndarray) -> float:
+    """SSIM on the luma channel of two 8-bit RGB images."""
     from scipy import ndimage
     x, y = a.astype(np.float64) @ LUMA, b.astype(np.float64) @ LUMA
     f = lambda t: ndimage.gaussian_filter(t, 1.5)  # noqa: E731
@@ -304,6 +308,7 @@ def _protect_video(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg
 # ----------------------------------------------------------------------------- public API
 
 def default_output(src: Path, modality: str) -> Path:
+    """Default output path: ``<name>.protected.<ext>`` with an extension the codec supports."""
     ext = src.suffix.lower()
     if modality == "video" and ext not in (".mp4", ".mov", ".mkv", ".m4v"):
         ext = ".mp4"
@@ -395,6 +400,7 @@ def _attribute(res: Dict, vault: Vault, path: Path) -> Dict:
 
 
 def verify_file(path, vault: Optional[Vault] = None, cfg: Optional[Dict] = None) -> Dict:
+    """Find the owner ID in a photo, video or audio file and check frame/audio binding."""
     vault = vault or Vault()
     path = Path(path)
     modality, detail = detect_modality(path)

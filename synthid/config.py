@@ -1,4 +1,4 @@
-"""Shared config: configs/default.yaml (Person A + B keys plus the ``synthid:`` section)."""
+"""Shared config: configs/default.yaml (protect/eval keys plus the ``synthid:`` section)."""
 from __future__ import annotations
 
 import sys
@@ -11,8 +11,9 @@ if str(ROOT) not in sys.path:
 
 
 def load(path: Optional[str] = None) -> Dict:
+    """Load configs/default.yaml through eval.config, or plain YAML if eval is unavailable."""
     try:
-        from eval.config import load_config          # Person B's loader (needs pyyaml only)
+        from eval.config import load_config          # eval's loader (needs pyyaml only)
         return load_config(path)
     except ImportError:
         import yaml

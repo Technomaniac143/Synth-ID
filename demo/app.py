@@ -10,6 +10,8 @@ preset (default ``fast``); video uses ``synthid.video_pgd_preset`` from configs/
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import shutil
 import sys
 import tempfile
@@ -20,14 +22,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # no telemetry: nothing leaves this machine
+
 import gradio as gr  # noqa: E402
 
 from synthid import Settings, Vault, protect_file, verify_file  # noqa: E402
 from synthid.config import load  # noqa: E402
 from synthid.router import detect_modality  # noqa: E402
 
+log = logging.getLogger("synthid.demo")
+
 CFG = load()
 STATE = {"preset": "fast"}
+MAX_UPLOAD = "500mb"
+"""Largest file the UI accepts (a 1080p clip of a few minutes); larger uploads are refused."""
 _VAULT = {}
 KINDS = {"image": "photo", "video": "video", "audio": "audio file"}
 
@@ -70,7 +78,8 @@ def _run(path, owner, expected: str, progress) -> tuple[str, str]:
     except gr.Error:
         raise
     except Exception as e:
-        raise gr.Error(f"Protection failed: {type(e).__name__}: {e}")
+        log.exception("protection failed")  # full detail in the local log, not in the browser
+        raise gr.Error(f"Protection failed ({type(e).__name__}). See the terminal for details.") from None
     finally:
         work.unlink(missing_ok=True)
 
@@ -84,15 +93,18 @@ def _run(path, owner, expected: str, progress) -> tuple[str, str]:
     return rep["output"], f"{status} · {_elapsed(time.time() - t0)}"
 
 
-def protect_photo(path, owner, progress=gr.Progress()):
+def protect_photo(path, owner, progress=gr.Progress()):  # noqa: B008 - Gradio injects progress this way
+    """Protect a photo from the Photo tab."""
     return _run(path, owner, "image", progress)
 
 
-def protect_video(path, owner, progress=gr.Progress()):
+def protect_video(path, owner, progress=gr.Progress()):  # noqa: B008 - Gradio injects progress this way
+    """Protect a video from the Video tab."""
     return _run(path, owner, "video", progress)
 
 
 def verify(path) -> str:
+    """Read the owner ID from any photo, video or audio file (Verify tab)."""
     if not path:
         raise gr.Error("Add a file to check.")
     if _modality(path) is None:
@@ -100,7 +112,8 @@ def verify(path) -> str:
     try:
         r = verify_file(path, vault=_vault())
     except Exception as e:
-        raise gr.Error(f"Check failed: {type(e).__name__}: {e}")
+        log.exception("verify failed")
+        raise gr.Error(f"Check failed ({type(e).__name__}). See the terminal for details.") from None
     if not r.get("detected"):
         return "No Synth-ID mark found."
     owners = ", ".join(r.get("owners") or []) or "unknown owner (not in this vault)"
@@ -134,6 +147,7 @@ def _protect_tab(kind: str, fn):
 
 
 def build_ui() -> gr.Blocks:
+    """Build the three-tab Gradio app: Photo, Video and Verify."""
     with gr.Blocks(title="Synth-ID Protect") as ui:
         gr.Markdown("## Synth-ID Protect")
         with gr.Tabs():
@@ -153,15 +167,20 @@ def build_ui() -> gr.Blocks:
 
 
 def main(argv=None):
+    """Command-line entry point: parse options and serve the app."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--share", action="store_true", help="create a public gradio.live link")
     ap.add_argument("--preset", default="fast", help="photo PGD preset: configs/protect/<preset>.json (default: fast)")
     a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     STATE["preset"] = a.preset
+    if a.share or a.host not in ("127.0.0.1", "localhost", "::1"):
+        log.warning("The UI will be reachable from other machines and uses this machine's vault key. "
+                    "Use it for demos only, and stop it when you are done.")
     build_ui().queue(default_concurrency_limit=1).launch(
-        server_name=a.host, server_port=a.port, share=a.share, show_error=True)
+        server_name=a.host, server_port=a.port, share=a.share, show_error=True, max_file_size=MAX_UPLOAD)
 
 
 if __name__ == "__main__":

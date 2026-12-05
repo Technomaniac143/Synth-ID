@@ -18,7 +18,8 @@ def _print(obj) -> None:
     print(json.dumps(obj, indent=2, default=str))
 
 
-def main(argv=None) -> int:
+def main(argv=None) -> int:  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
+    """Command-line entry point: ``protect``, ``verify`` and ``key`` subcommands."""
     ap = argparse.ArgumentParser(prog="python -m synthid", description="Compression-surviving protective watermarking")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -36,7 +36,7 @@ def l2(a, b):
     return (a - b).pow(2).mean().item()
 
 
-def main():
+def main():  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True, help="image file or folder")
     ap.add_argument("--out", required=True)

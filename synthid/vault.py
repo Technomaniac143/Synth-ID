@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 DEFAULT_RETENTION_DAYS = 365
+WM_KEY_BYTES = 32
 
 
 def _home() -> Path:
@@ -40,7 +41,19 @@ def _hkdf(master: bytes, info: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"synthid-v1", info=info).derive(master)
 
 
+def parse_wm_key(text: str) -> bytes:
+    """Parse ``SYNTHID_WM_KEY``: exactly 64 hex characters (a 32-byte key), else ``ValueError``."""
+    try:
+        key = bytes.fromhex(text.strip())
+    except ValueError:
+        raise ValueError("SYNTHID_WM_KEY must be hex") from None
+    if len(key) != WM_KEY_BYTES:
+        raise ValueError(f"SYNTHID_WM_KEY must be {WM_KEY_BYTES} bytes ({2 * WM_KEY_BYTES} hex characters)")
+    return key
+
+
 def sha256_file(path) -> str:
+    """SHA-256 of a file, read in 1 MiB chunks."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -49,6 +62,7 @@ def sha256_file(path) -> str:
 
 
 class Vault:
+    """Encrypted store of verification records and the master key, in ``~/.synthid``."""
     def __init__(self, home: Optional[os.PathLike] = None):
         self.home = Path(home) if home else _home()
         self.home.mkdir(parents=True, exist_ok=True)
@@ -77,7 +91,7 @@ class Vault:
     @property
     def wm_key(self) -> bytes:
         env = os.environ.get("SYNTHID_WM_KEY")
-        return bytes.fromhex(env) if env else _hkdf(self._master, b"watermark")
+        return parse_wm_key(env) if env else _hkdf(self._master, b"watermark")
 
     @property
     def wm_key_id(self) -> str:

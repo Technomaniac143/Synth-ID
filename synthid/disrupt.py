@@ -1,6 +1,6 @@
 """Disruption: the part that makes AI editors / cloners produce junk (workflow step 3).
 
-Image / video frames: Person A's ``protect()`` (PGD toward a junk VAE latent) with Person B's
+Image / video frames: ``protect.protect()`` (PGD toward a junk VAE latent) with the eval
 ``CodecLayer`` in the loop, so the loss is computed on codec(aug(x + delta)): random JPEG
 quality 30-95, double-JPEG re-upload chains, crop / rescale / shift / screenshot / blur /
 noise. The per-pixel budget is eps * perceptual mask. Large images are processed in tiles.
@@ -33,6 +33,7 @@ LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 
 def torch_available() -> bool:
+    """True if PyTorch can be imported."""
     try:
         import torch  # noqa: F401
         return True
@@ -41,6 +42,7 @@ def torch_available() -> bool:
 
 
 def cuda_available() -> bool:
+    """True if PyTorch sees a CUDA device."""
     try:
         import torch
         return torch.cuda.is_available()
@@ -49,6 +51,7 @@ def cuda_available() -> bool:
 
 
 def load_protect_config(preset: str):
+    """Load a PGD preset by name (configs/protect/<preset>.json) or path."""
     from protect import ProtectConfig
     p = Path(preset)
     if not p.is_file():
@@ -74,8 +77,8 @@ def parse_ensemble(spec) -> Dict[str, float]:
 class ImageDisruptor:
     """Callable that returns a perturbation for an (H, W, 3) uint8 image.
 
-    ``protector`` defaults to Person A's ``protect``; anything with the locked signature
-    ``protector(x, eps, codec=...)`` works (the demo passes Person B's random-noise stub)."""
+    ``protector`` defaults to ``protect.protect``; anything with the locked signature
+    ``protector(x, eps, codec=...)`` works (the demo passes the eval random-noise stub)."""
 
     def __init__(self, cfg: Dict, preset: str = "pipeline", device=None, use_codec: bool = True,
                  tile: int = 512, protector: Optional[Callable] = None, encoder=None,
@@ -264,7 +267,7 @@ class VoiceDisruptor:
                 e0 = self.encoder(x)
             delta = torch.zeros_like(x)
             step = b * 0.1
-            for i in range(self.iters):
+            for _ in range(self.iters):
                 delta.requires_grad_(True)
                 y = audio_codec_proxy(x + delta, g)
                 loss = torch.nn.functional.cosine_similarity(self.encoder(y), e0).sum()
@@ -278,6 +281,7 @@ class VoiceDisruptor:
 
 
 def try_voice_disruptor(device=None, **kw) -> Optional[VoiceDisruptor]:
+    """Return a voice disruptor, or ``None`` with a warning if speechbrain is unavailable."""
     try:
         return VoiceDisruptor(device, **kw)
     except Exception as e:

@@ -1,4 +1,4 @@
-"""SynthID-style protective watermarking: one pipeline over Person A's protector and Person B's
+"""SynthID-style protective watermarking: one pipeline over the protect/ engine and the eval/
 codec/evaluation layer, for images, video and voice.
 
     from synthid import protect_file, verify_file
