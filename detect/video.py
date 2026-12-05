@@ -9,30 +9,36 @@ how much the fake score drops. Works with any ONNX model (no gradients needed).
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import numpy as np
 
 from .onnx_util import make_session, to_prob
 
 # A face model maps a list of RGB uint8 crops (each H, W, 3; sizes may differ) to P(fake) of shape (N,)
-FaceModel = Callable[[np.ndarray], np.ndarray]
+FaceModel = Callable[[Sequence[np.ndarray]], np.ndarray]
 
 
 class HaarFaceDetector:
     """OpenCV Haar-cascade face detector on a downscaled frame."""
-    def __init__(self, min_face: int = 48, max_side: int = 480):
+    def __init__(self, min_face: int = 48, max_side: int = 480) -> None:
         import cv2
 
         self.cv2 = cv2
-        self.cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        if self.cascade.empty():
+        data = getattr(cv2, "data", None)                       # OpenCV 5 drops cv2.data and the cascades
+        classifier = getattr(cv2, "CascadeClassifier", None)
+        cascade = (classifier(data.haarcascades + "haarcascade_frontalface_default.xml")
+                   if data is not None and classifier is not None else None)
+        if cascade is None or cascade.empty():
             raise RuntimeError(
                 f"OpenCV {cv2.__version__} has no bundled face cascade (OpenCV 5 dropped it). "
                 'Install 4.x: pip install "opencv-python-headless>=4.8,<5"')
+        self.cascade = cascade
         self.min_face, self.max_side = min_face, max_side
 
     def __call__(self, bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+        """Face boxes (x, y, w, h) in full-frame pixels."""
         cv2 = self.cv2
         h, w = bgr.shape[:2]
         s = min(1.0, self.max_side / max(h, w))
@@ -42,13 +48,13 @@ class HaarFaceDetector:
         gray = cv2.equalizeHist(gray)
         m = max(16, int(self.min_face * s))
         boxes = self.cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(m, m))
-        return [tuple(int(v / s) for v in b) for b in boxes]
+        return [(int(x / s), int(y / s), int(bw / s), int(bh / s)) for x, y, bw, bh in boxes]
 
 
 class OnnxFaceModel:
     """Face deepfake classifier loaded from ONNX; returns P(fake) per face crop."""
-    def __init__(self, path, input_size: int | None = None, normalize: str = "0_1",
-                 fake_index: int = 1, activation: str = "auto"):
+    def __init__(self, path: str | Path, input_size: int | None = None, normalize: str = "0_1",
+                 fake_index: int = 1, activation: str = "auto") -> None:
         import cv2
 
         self.cv2 = cv2
@@ -60,7 +66,8 @@ class OnnxFaceModel:
         self.size = input_size or (dims[0] if dims else 128)
         self.normalize, self.fake_index, self.activation = normalize, fake_index, activation
 
-    def __call__(self, crops: np.ndarray) -> np.ndarray:
+    def __call__(self, crops: Sequence[np.ndarray]) -> np.ndarray:
+        """P(fake) for each (N, H, W, 3) BGR face crop."""
         x = np.stack([self.cv2.resize(c, (self.size, self.size)) for c in crops]).astype(np.float32)
         if self.normalize == "0_1":
             x /= 255.0
@@ -72,7 +79,11 @@ class OnnxFaceModel:
         return to_prob(out, self.fake_index, self.activation)
 
 
-def _iou(a, b) -> float:
+Box = tuple[int, int, int, int]
+"""Face box ``(x, y, w, h)`` in pixels."""
+
+
+def _iou(a: Box, b: Box) -> float:
     ax, ay, aw, ah = a
     bx, by, bw, bh = b
     ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
@@ -85,12 +96,13 @@ def _iou(a, b) -> float:
 class IouTracker:
     """Gives each face a stable id and a smoothed score across frames."""
 
-    def __init__(self, iou_thr: float = 0.3, max_misses: int = 5, alpha: float = 0.6):
+    def __init__(self, iou_thr: float = 0.3, max_misses: int = 5, alpha: float = 0.6) -> None:
         self.iou_thr, self.max_misses, self.alpha = iou_thr, max_misses, alpha
         self.tracks: dict[int, dict] = {}
         self._next = 0
 
     def update(self, boxes: list, scores: list[float]) -> list[dict]:
+        """Match boxes to tracks by IoU and smooth each track's score; returns the live faces."""
         unmatched = set(self.tracks)
         out = []
         for box, p in zip(boxes, scores):
@@ -116,10 +128,11 @@ class IouTracker:
         return out
 
     def reset(self) -> None:
+        """Forget every track."""
         self.tracks.clear()
 
 
-def expand_box(box, margin: float, w: int, h: int):
+def expand_box(box: Box, margin: float, w: int, h: int) -> Box:
     """Grow a face box by ``margin`` on each side, clipped to the frame."""
     x, y, bw, bh = box
     dx, dy = int(bw * margin), int(bh * margin)
@@ -138,7 +151,7 @@ def occlusion_heatmap(model: FaceModel, crop: np.ndarray, grid: int = 4) -> list
             c = crop.copy()
             c[i * h // grid:(i + 1) * h // grid, j * w // grid:(j + 1) * w // grid] = fill
             batch.append(c)
-    p = np.asarray(model(np.stack(batch)), dtype=np.float64)
+    p = np.asarray(model(batch), dtype=np.float64)
     drop = np.clip(p[0] - p[1:], 0, None).reshape(grid, grid)
     if drop.max() > 0:
         drop = drop / drop.max()
@@ -148,7 +161,7 @@ def occlusion_heatmap(model: FaceModel, crop: np.ndarray, grid: int = 4) -> list
 class VideoDetector:
     """Find, track and score faces in a frame, with optional occlusion heatmaps."""
     def __init__(self, model: FaceModel | None, detector: Callable | None = None, margin: float = 0.2,
-                 max_faces: int = 4, heatmap_threshold: float = 0.6, heatmap_grid: int = 4):
+                 max_faces: int = 4, heatmap_threshold: float = 0.6, heatmap_grid: int = 4) -> None:
         self.model = model
         self.detector = detector
         self.margin, self.max_faces = margin, max_faces
@@ -156,6 +169,7 @@ class VideoDetector:
 
     @property
     def available(self) -> bool:
+        """True if the face model is loaded."""
         return self.model is not None and self.detector is not None
 
     def process(self, bgr: np.ndarray, tracker: IouTracker, heatmaps: bool = True,
@@ -165,29 +179,33 @@ class VideoDetector:
         heatmaps=True computes them inline (fine offline; slow live). keep_crops=True attaches
         the face crop as "_crop" (RAM only, never serialised) so the caller can build the
         heatmap in the background instead."""
-        if not self.available:
+        model, detector = self.model, self.detector
+        if model is None or detector is None:
             return []
         h, w = bgr.shape[:2]
-        boxes = sorted(self.detector(bgr), key=lambda b: -b[2] * b[3])[: self.max_faces]
+        boxes = sorted(detector(bgr), key=lambda b: -b[2] * b[3])[: self.max_faces]
         if not boxes:
             tracker.update([], [])
             return []
         crop_boxes = [expand_box(b, self.margin, w, h) for b in boxes]
         crops = [np.ascontiguousarray(bgr[y:y + ch, x:x + cw, ::-1]) for x, y, cw, ch in crop_boxes]
         # a list, not a stacked array: faces differ in size; the model resizes each crop
-        scores = [float(s) for s in self.model([self._square(c) for c in crops])]
+        scores = [float(s) for s in model([self._square(c) for c in crops])]
         faces = tracker.update(boxes, scores)
         for f, crop, cb in zip(faces, crops, crop_boxes):
             x, y, cw, ch = cb
             f["box"] = [round(x / w, 4), round(y / h, 4), round(cw / w, 4), round(ch / h, 4)]
             f["p"] = round(float(f["p"]), 4)
-            f["heat"] = (occlusion_heatmap(self.model, self._square(crop), self.heatmap_grid)
+            f["heat"] = (occlusion_heatmap(model, self._square(crop), self.heatmap_grid)
                          if heatmaps and f["p"] >= self.heatmap_threshold else None)
             if keep_crops:
                 f["_crop"] = self._square(crop)
         return faces
 
     def heatmap(self, square_crop: np.ndarray) -> list[list[float]]:
+        """Occlusion map of a square face crop: how much each cell raises P(fake)."""
+        if self.model is None:
+            raise RuntimeError("no face model loaded")
         return occlusion_heatmap(self.model, square_crop, self.heatmap_grid)
 
     @staticmethod

@@ -12,7 +12,10 @@ import logging
 import time
 import warnings
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 
@@ -23,13 +26,14 @@ from .stream import AudioRing, FrameQueue
 from .video import HaarFaceDetector, IouTracker, OnnxFaceModel, VideoDetector
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 def build_detectors(cfg: dict) -> tuple[AudioDetector, VideoDetector]:
     """Load models named in the config. A missing model is reported, not fatal."""
     a, v = cfg["audio"], cfg["video"]
 
-    def load(kind, path, factory):
+    def load(kind: str, path: str | None, factory: Callable[[Path], T]) -> T | None:
         p = resolve(path)
         if p is None:
             return None
@@ -53,15 +57,15 @@ def build_detectors(cfg: dict) -> tuple[AudioDetector, VideoDetector]:
 
 class Session:
     """One live call: buffers audio and frames in RAM and turns them into a verdict per tick."""
-    def __init__(self, cfg: dict, audio: AudioDetector, video: VideoDetector, clock=time.monotonic,
-                 background_heatmaps: bool = False):
+    def __init__(self, cfg: dict, audio: AudioDetector, video: VideoDetector, clock: Callable[[], float] = time.monotonic,
+                 background_heatmaps: bool = False) -> None:
         a, v = cfg["audio"], cfg["video"]
         self.frames_per_tick = max(1, int(v.get("frames_per_tick", 2)))
         self.background_heatmaps = background_heatmaps
         self.heatmap_every = float(v.get("heatmap_every_seconds", 5))
         self._heat: dict = {}
-        self._heat_job = None
-        self._heat_job_meta = None
+        self._heat_job: Future[list[list[float]]] | None = None
+        self._heat_job_meta: tuple[int, float] | None = None
         self._pool = ThreadPoolExecutor(max_workers=1) if background_heatmaps else None
         self.audio, self.video = audio, video
         self.ring = AudioRing(a["sample_rate"], a["window_seconds"])
@@ -75,13 +79,16 @@ class Session:
 
     # --- input -----------------------------------------------------------
     def push_audio(self, pcm: np.ndarray) -> None:
+        """Add mono 16 kHz PCM to the rolling audio window."""
         self.ring.push(pcm)
 
     def push_frame(self, bgr: np.ndarray) -> None:
+        """Queue a BGR video frame for the next tick."""
         self.frames.push(bgr)
 
     # --- one verdict ------------------------------------------------------
     def tick(self) -> dict:
+        """Score the last second: voice, faces, fused verdict and alert level."""
         t = round(self.clock() - self.t0, 2)
 
         audio_p, stage = None, None
@@ -120,6 +127,7 @@ class Session:
         """Heatmaps take grid*grid extra inferences (seconds on a slow CPU), so build them on a
         worker thread and show the latest one per face; the 1 s verdict never waits for them."""
         if self._heat_job is not None and self._heat_job.done():
+            assert self._heat_job_meta is not None   # set together with _heat_job
             tid, t_done = self._heat_job_meta
             try:
                 self._heat[tid] = (self._heat_job.result(), t_done)
@@ -132,12 +140,12 @@ class Session:
             cached = self._heat.get(f["id"])
             f["heat"] = cached[0] if cached and f["p"] >= self.video.heatmap_threshold else None
             stale = cached is None or now - cached[1] >= self.heatmap_every
-            if (crop is not None and self._heat_job is None and stale
+            if (crop is not None and self._pool is not None and self._heat_job is None and stale
                     and f["p"] >= self.video.heatmap_threshold):
                 self._heat_job = self._pool.submit(self.video.heatmap, crop)
                 self._heat_job_meta = (f["id"], now)
 
-    def segments(self, levels=("amber", "red")) -> list[dict]:
+    def segments(self, levels: tuple[str, ...] = ("amber", "red")) -> list[dict]:
         """Merge consecutive suspicious seconds into [start, end] ranges."""
         segs: list[dict] = []
         for p in self.timeline:
@@ -153,6 +161,7 @@ class Session:
         return [{k: s[k] for k in ("start", "end", "level")} for s in segs]
 
     def close(self) -> None:
+        """Stop the heatmap worker and drop every buffered sample and frame."""
         self.ring.clear()
         self.frames.clear()
         self.tracker.reset()

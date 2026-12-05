@@ -17,9 +17,10 @@ Detection (blind: needs the key, not the original)
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -55,7 +56,7 @@ class WebKey:
 
 
 DEMO_WEB_KEY = WebKey("synthid-demo-key-v1")
-Key = Union[bytes, WebKey]
+Key = bytes | WebKey
 
 
 def _fnv1a(s: str) -> int:
@@ -68,7 +69,7 @@ def _fnv1a(s: str) -> int:
     return h
 
 
-def _mulberry32(seed: int):
+def _mulberry32(seed: int) -> Callable[[], float]:
     """Bit-exact port of the page's ``rng(seed)``: floats in [0, 1)."""
     a = seed & 0xFFFFFFFF
 
@@ -146,7 +147,7 @@ def tile_pattern(key: bytes, tag: int, k: int = 1) -> np.ndarray:
 
 
 @lru_cache(maxsize=8)
-def _sync_pattern(key: bytes) -> np.ndarray:
+def _sync_pattern(key: Key) -> np.ndarray:
     lay = layout(key)
     return _cells_to_pixels(np.where(lay.bit_of < 0, lay.chips, 0.0))
 
@@ -159,7 +160,7 @@ def tiled(pattern: np.ndarray, h: int, w: int) -> np.ndarray:
 
 
 def watermark_delta(rgb: np.ndarray, tag: int, key: bytes, strength: float = 3.0,
-                    mask: Optional[np.ndarray] = None, k: Optional[int] = None) -> np.ndarray:
+                    mask: np.ndarray | None = None, k: int | None = None) -> np.ndarray:
     """Luma offset (H, W) float32 in /255 units, |.| <= strength. Add it to all three channels."""
     h, w = rgb.shape[:2]
     m = image_mask(rgb) if mask is None else mask
@@ -168,7 +169,7 @@ def watermark_delta(rgb: np.ndarray, tag: int, key: bytes, strength: float = 3.0
 
 
 def embed(rgb: np.ndarray, tag: int, key: bytes, strength: float = 3.0,
-          mask: Optional[np.ndarray] = None, k: Optional[int] = None) -> np.ndarray:
+          mask: np.ndarray | None = None, k: int | None = None) -> np.ndarray:
     """(H, W, 3) uint8 -> watermarked uint8. Max change per pixel = ceil(strength)."""
     d = watermark_delta(rgb, tag, key, strength, mask, k)
     return np.clip(np.rint(rgb.astype(np.float32) + d[..., None]), 0, 255).astype(np.uint8)
@@ -202,11 +203,19 @@ def folded_residual(rgb: np.ndarray, scale: float = 1.0) -> np.ndarray:
     if abs(scale - 1.0) > 1e-6:
         h, w = rgb.shape[:2]
         nh, nw = max(TILE, round(h / scale)), max(TILE, round(w / scale))
-        rgb = np.asarray(Image.fromarray(rgb).resize((nw, nh), Image.BICUBIC))
+        rgb = np.asarray(Image.fromarray(rgb).resize((nw, nh), Image.Resampling.BICUBIC))
     return _fold(_residual(luma(rgb)))
 
 
-def _sync(F: np.ndarray, key: bytes):
+def _sum_folded(frames: Sequence[np.ndarray], scale: float) -> np.ndarray:
+    """Sum of the folded residuals of ``frames`` (the mark adds up, the content averages out)."""
+    total = folded_residual(frames[0], scale)
+    for f in frames[1:]:
+        total = total + folded_residual(f, scale)
+    return total
+
+
+def _sync(F: np.ndarray, key: Key) -> tuple[float, int, int]:
     F = _deblock(F)
     S = _sync_pattern(key)
     c = np.fft.ifft2(np.fft.fft2(F) * np.conj(np.fft.fft2(S))).real
@@ -216,7 +225,7 @@ def _sync(F: np.ndarray, key: bytes):
     return float(z), dy, dx
 
 
-def _soft_bits(F: np.ndarray, key: bytes, dy: int, dx: int) -> np.ndarray:
+def _soft_bits(F: np.ndarray, key: Key, dy: int, dx: int) -> np.ndarray:
     lay = layout(key)
     A = np.roll(_deblock(F), (-dy, -dx), axis=(0, 1))
     A = ndimage.gaussian_filter(A, SMOOTH, mode="wrap")            # matched filter
@@ -227,7 +236,7 @@ def _soft_bits(F: np.ndarray, key: bytes, dy: int, dx: int) -> np.ndarray:
     return soft / (np.std(soft) + 1e-12)
 
 
-def detect_folded(F: np.ndarray, key: bytes) -> Dict:
+def detect_folded(F: np.ndarray, key: Key) -> dict:
     """Decode the owner tag from a folded watermark tile (all tiles summed onto one)."""
     z, dy, dx = _sync(F, key)
     tag, ber = payload.decode_owner(_soft_bits(F, key, dy, dx))
@@ -235,7 +244,7 @@ def detect_folded(F: np.ndarray, key: bytes) -> Dict:
             "bit_error_rate": round(ber, 4), "offset": [dy, dx]}
 
 
-def estimate_scales(rgb: np.ndarray, k: int = 4) -> List[float]:
+def estimate_scales(rgb: np.ndarray, k: int = 4) -> list[float]:
     """Blind resize estimates: the watermark repeats every TILE * magnification px, so the
     residual's autocorrelation peaks at the (rescaled) period along both axes. Returns the
     ``k`` strongest distinct peaks; the sync z-score and the CRC decide between them."""
@@ -249,7 +258,7 @@ def estimate_scales(rgb: np.ndarray, k: int = 4) -> List[float]:
     lags = np.arange(lo, hi)
     prof = ac[0, lags] + ac[lags, 0]
     prof = prof - ndimage.uniform_filter1d(prof, 15)               # remove the smooth decay
-    out: List[float] = []
+    out: list[float] = []
     for i in np.argsort(prof)[::-1]:
         if len(out) >= k:
             break
@@ -265,14 +274,14 @@ def estimate_scales(rgb: np.ndarray, k: int = 4) -> List[float]:
     return out
 
 
-def estimate_scale(rgb: np.ndarray) -> Optional[float]:
+def estimate_scale(rgb: np.ndarray) -> float | None:
     """Best single scale estimate of a resized image, or ``None``."""
     est = estimate_scales(rgb, 1)
     return est[0] if est else None
 
 
-def detect_frames(frames: Sequence[np.ndarray], key: Union[Key, Sequence[Key]],
-                  scales: Iterable[float] = SCALES) -> Dict:
+def detect_frames(frames: Sequence[np.ndarray], key: Key | Sequence[Key],
+                  scales: Iterable[float] = SCALES) -> dict:
     """Blind detection over one or more frames of the same size (video: summing frames adds up
     the temporally constant pattern while moving content averages out). The resize search runs
     on the first few frames; the best candidates are then re-folded over all frames.
@@ -286,20 +295,20 @@ def detect_frames(frames: Sequence[np.ndarray], key: Union[Key, Sequence[Key]],
         if all(abs(est - s) > 0.01 for s in scales):
             scales = [est] + scales
     probe = frames[:3]
-    folded = [(s, sum(folded_residual(f, s) for f in probe)) for s in scales]
-    tried: List[Dict] = []
+    folded = [(s, _sum_folded(probe, s)) for s in scales]
+    tried: list[dict[str, Any]] = []
     for ki, k in enumerate(keys):
-        cand = sorted(({"scale": s, "z": _sync(F, k)[0], "F": F, "ki": ki} for s, F in folded),
-                      key=lambda t: -t["z"])
+        entries: list[dict[str, Any]] = [{"scale": s, "z": _sync(F, k)[0], "F": F, "ki": ki} for s, F in folded]
+        cand = sorted(entries, key=lambda t: -t["z"])
         tried.extend(cand[:3])                                     # strongest sync peaks per key
     tried.sort(key=lambda t: -t["z"])
-    full: Dict[float, np.ndarray] = {}
+    full: dict[float, np.ndarray] = {}
     best = None
     for t in tried:
         F = t["F"]
         if len(frames) > len(probe):
             if t["scale"] not in full:
-                full[t["scale"]] = F + sum(folded_residual(f, t["scale"]) for f in frames[len(probe):])
+                full[t["scale"]] = F + _sum_folded(frames[len(probe):], t["scale"])
             F = full[t["scale"]]
         res = detect_folded(F, keys[t["ki"]])
         res["scale"] = round(t["scale"], 4)
@@ -311,10 +320,11 @@ def detect_frames(frames: Sequence[np.ndarray], key: Union[Key, Sequence[Key]],
             return res
         if best is None:
             best = res
+    assert best is not None   # at least one scale and one key were tried
     best["detected"] = False
     return best
 
 
-def detect(rgb: np.ndarray, key: Union[Key, Sequence[Key]], scales: Iterable[float] = SCALES) -> Dict:
+def detect(rgb: np.ndarray, key: Key | Sequence[Key], scales: Iterable[float] = SCALES) -> dict:
     """Detect the owner ID in one image, trying several scales."""
     return detect_frames([rgb], key, scales)

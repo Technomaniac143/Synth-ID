@@ -26,7 +26,9 @@ def test_metrics_basics():
 def test_fake_protect_respects_eps():
     x = torch.rand(1, 3, 16, 16)
     y = fake_protect(x, EPS)
-    assert (y - x).abs().max() <= EPS + 1e-6 and y.min() >= 0 and y.max() <= 1
+    assert (y - x).abs().max() <= EPS + 1e-6
+    assert y.min() >= 0
+    assert y.max() <= 1
     assert torch.equal(y, fake_protect(x, EPS))
 
 
@@ -34,9 +36,13 @@ def test_suite_shapes():
     x = SyntheticImages(1, 64)[0]
     for t in default_suite():
         y = t(x)
-        assert y.dim() == 3 and y.shape[0] == 3 and y.min() >= 0 and y.max() <= 1, t.name
+        assert y.dim() == 3, t.name
+        assert y.shape[0] == 3, t.name
+        assert y.min() >= 0, t.name
+        assert y.max() <= 1, t.name
         if t.family == "crop":
-            assert y.shape[1] % 8 == 0 and y.shape[2] % 8 == 0
+            assert y.shape[1] % 8 == 0
+            assert y.shape[2] % 8 == 0
         else:
             assert y.shape == x.shape, t.name
 
@@ -54,7 +60,8 @@ def results():
 
 def test_evaluate_structure(results):
     r = results["noise"]
-    assert r["n_images"] == 2 and r["transforms"][0] == "identity"
+    assert r["n_images"] == 2
+    assert r["transforms"][0] == "identity"
     assert r["imperceptibility"]["linf_255"]["max"] <= 8 + 1e-4
     assert 30 < r["imperceptibility"]["psnr"]["mean"] < 60
     assert math.isfinite(r["file_size"]["jpeg_q75_size_pct"]["mean"])
@@ -77,7 +84,7 @@ def test_evaluate_identity_protector(results):
 
 
 def test_evaluate_rejects_bad_protector():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="protect_fn must return a tensor of shape"):
         evaluate(lambda x: x[..., :8, :8], SyntheticImages(1, 32), use_lpips=False, progress=False, device="cpu")
 
 
@@ -90,14 +97,16 @@ def test_editor_hook():
 
     r = evaluate(bind_protect(fake_protect, EPS), SyntheticImages(1, 32), device="cpu", use_lpips=False,
                  progress=False, editor=editor, editor_transforms=("identity",))
-    assert list(r["edits"]) == ["identity"] and calls == [(2, 3, 32, 32)]
+    assert list(r["edits"]) == ["identity"]
+    assert calls == [(2, 3, 32, 32)]
 
 
 def test_plots_and_json(results, tmp_path):
     assert "toy_retention" in available_metrics(results["noise"])
     plot_survival(results, "toy_retention").savefig(tmp_path / "s.png")
     plot_attacks(results, "residual_rms_255").savefig(tmp_path / "a.png")
-    assert (tmp_path / "s.png").stat().st_size > 0 and (tmp_path / "a.png").stat().st_size > 0
+    assert (tmp_path / "s.png").stat().st_size > 0
+    assert (tmp_path / "a.png").stat().st_size > 0
 
 
 def test_image_folder(tmp_path):
@@ -105,7 +114,8 @@ def test_image_folder(tmp_path):
     to_pil(torch.rand(3, 40, 60)).save(tmp_path / "a.png")
     to_pil(torch.rand(3, 50, 30)).save(tmp_path / "sub" / "b.jpg")
     ds = ImageFolder(tmp_path, size=32)
-    assert len(ds) == 2 and all(ds[i].shape == (3, 32, 32) for i in range(2))
+    assert len(ds) == 2
+    assert all(ds[i].shape == (3, 32, 32) for i in range(2))
     with pytest.raises(FileNotFoundError):
         ImageFolder(tmp_path / "missing")
 

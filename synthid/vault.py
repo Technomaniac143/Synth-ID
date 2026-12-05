@@ -22,8 +22,8 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -52,7 +52,7 @@ def parse_wm_key(text: str) -> bytes:
     return key
 
 
-def sha256_file(path) -> str:
+def sha256_file(path: str | Path) -> str:
     """SHA-256 of a file, read in 1 MiB chunks."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -63,7 +63,7 @@ def sha256_file(path) -> str:
 
 class Vault:
     """Encrypted store of verification records and the master key, in ``~/.synthid``."""
-    def __init__(self, home: Optional[os.PathLike] = None):
+    def __init__(self, home: os.PathLike | None = None) -> None:
         self.home = Path(home) if home else _home()
         self.home.mkdir(parents=True, exist_ok=True)
         try:
@@ -90,11 +90,13 @@ class Vault:
 
     @property
     def wm_key(self) -> bytes:
+        """32-byte watermark key: ``SYNTHID_WM_KEY`` if set, else derived from the master key (HKDF)."""
         env = os.environ.get("SYNTHID_WM_KEY")
         return parse_wm_key(env) if env else _hkdf(self._master, b"watermark")
 
     @property
     def wm_key_id(self) -> str:
+        """Short public fingerprint of the watermark key (first 12 hex digits of its SHA-256)."""
         return hashlib.sha256(self.wm_key).hexdigest()[:12]
 
     def owner_tag(self, owner: str) -> int:
@@ -103,17 +105,17 @@ class Vault:
         return int.from_bytes(d[:4], "big")
 
     # ------------------------------------------------------------------ records
-    def _seal(self, rec: Dict) -> str:
+    def _seal(self, rec: dict) -> str:
         nonce = secrets.token_bytes(12)
         ct = self._aead.encrypt(nonce, json.dumps(rec, separators=(",", ":")).encode(), rec["id"].encode())
         return json.dumps({"id": rec["id"], "n": base64.b64encode(nonce).decode(), "c": base64.b64encode(ct).decode()})
 
-    def _open(self, line: str) -> Dict:
+    def _open(self, line: str) -> dict:
         o = json.loads(line)
         pt = self._aead.decrypt(base64.b64decode(o["n"]), base64.b64decode(o["c"]), o["id"].encode())
         return json.loads(pt)
 
-    def _lines(self) -> List[str]:
+    def _lines(self) -> list[str]:
         if not self.records_path.exists():
             return []
         return [l for l in self.records_path.read_text().splitlines() if l.strip()]
@@ -124,7 +126,8 @@ class Vault:
         os.replace(tmp, self.records_path)
 
     def add(self, owner: str, modality: str, sha256: str, seed: int,
-            retention_days: Optional[float] = DEFAULT_RETENTION_DAYS, extra: Optional[Dict] = None) -> Dict:
+            retention_days: float | None = DEFAULT_RETENTION_DAYS, extra: dict | None = None) -> dict:
+        """Encrypt and append one verification record; returns it (with its stored size)."""
         now = time.time()
         rec = {"id": uuid.uuid4().hex[:16], "owner": owner, "owner_tag": self.owner_tag(owner),
                "modality": modality, "sha256": sha256, "wm_key_id": self.wm_key_id, "seed": int(seed),
@@ -141,7 +144,8 @@ class Vault:
         rec["_stored_bytes"] = len(line)
         return rec
 
-    def records(self, include_expired: bool = False) -> List[Dict]:
+    def records(self, include_expired: bool = False) -> list[dict]:
+        """Decrypt every record, skipping expired ones unless ``include_expired``."""
         now = time.time()
         out = []
         for l in self._lines():
@@ -150,11 +154,12 @@ class Vault:
                 out.append(r)
         return out
 
-    def find(self, sha256: Optional[str] = None, owner_tag: Optional[int] = None) -> List[Dict]:
+    def find(self, sha256: str | None = None, owner_tag: int | None = None) -> list[dict]:
+        """Live records matching a protected-file hash and/or an owner tag."""
         return [r for r in self.records()
                 if (sha256 is None or r["sha256"] == sha256) and (owner_tag is None or r["owner_tag"] == owner_tag)]
 
-    def delete(self, record_id: Optional[str] = None, owner: Optional[str] = None) -> int:
+    def delete(self, record_id: str | None = None, owner: str | None = None) -> int:
         """Delete one record, or every record of an owner (user-initiated deletion)."""
         if not record_id and not owner:
             raise ValueError("give a record id or an owner")
@@ -170,6 +175,7 @@ class Vault:
         return n
 
     def purge_expired(self) -> int:
+        """Delete every expired record; returns how many were removed."""
         now = time.time()
         keep, n = [], 0
         for l in self._lines():

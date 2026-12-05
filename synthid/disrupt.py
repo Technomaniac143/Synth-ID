@@ -17,13 +17,21 @@ Everything here needs torch; ``pipeline.py`` falls back to watermark-only when i
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    import torch
+
+    from protect import ProtectConfig
+    from protect.ensemble import EncoderEnsemble
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -33,12 +41,8 @@ LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 
 def torch_available() -> bool:
-    """True if PyTorch can be imported."""
-    try:
-        import torch  # noqa: F401
-        return True
-    except Exception:
-        return False
+    """True if PyTorch is installed (checked without importing it)."""
+    return importlib.util.find_spec("torch") is not None
 
 
 def cuda_available() -> bool:
@@ -46,11 +50,11 @@ def cuda_available() -> bool:
     try:
         import torch
         return torch.cuda.is_available()
-    except Exception:
+    except (ImportError, RuntimeError):   # no torch, or a broken CUDA install: run on CPU
         return False
 
 
-def load_protect_config(preset: str):
+def load_protect_config(preset: str) -> ProtectConfig:
     """Load a PGD preset by name (configs/protect/<preset>.json) or path."""
     from protect import ProtectConfig
     p = Path(preset)
@@ -59,7 +63,7 @@ def load_protect_config(preset: str):
     return ProtectConfig.from_dict(json.loads(p.read_text()))
 
 
-def parse_ensemble(spec) -> Dict[str, float]:
+def parse_ensemble(spec: str | dict[str, float] | None) -> dict[str, float]:
     """``{"sd_vae_ft_mse": 1, "clip_laion_b32": 0.5}`` or ``"sd_vae_ft_mse=1,clip_laion_b32=0.5"``
     (a bare name means weight 1) -> dict. Empty / None -> {} (single SD VAE, the default)."""
     if not spec:
@@ -80,17 +84,22 @@ class ImageDisruptor:
     ``protector`` defaults to ``protect.protect``; anything with the locked signature
     ``protector(x, eps, codec=...)`` works (the demo passes the eval random-noise stub)."""
 
-    def __init__(self, cfg: Dict, preset: str = "pipeline", device=None, use_codec: bool = True,
-                 tile: int = 512, protector: Optional[Callable] = None, encoder=None,
-                 ensemble=None):
+    def __init__(self, cfg: dict, preset: str = "pipeline", device: str | torch.device | None = None,
+                 use_codec: bool = True, tile: int = 512, protector: Callable | None = None,
+                 encoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
+                 ensemble: str | dict[str, float] | None = None) -> None:
         import torch
+
         from eval.codec import CodecConfig, CodecLayer, identity_codec
 
         self.torch = torch
         self.device = torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.tile = int(tile) // 8 * 8
-        self.on_tile: Optional[Callable[[int, int], None]] = None   # progress hook: (tiles done, total)
+        self.on_tile: Callable[[int, int], None] | None = None   # progress hook: (tiles done, total)
         self.codec = CodecLayer(CodecConfig.from_dict(cfg.get("codec", {}))) if use_codec else identity_codec
+        self.protector: Callable[..., torch.Tensor]
+        self.pcfg: ProtectConfig | None
+        self.encoder: Callable[[torch.Tensor], torch.Tensor] | EncoderEnsemble | None
         if protector is None:
             from protect import protect
             from protect.encoder import load_vae_encoder
@@ -100,27 +109,28 @@ class ImageDisruptor:
             spec = parse_ensemble(ensemble)
             if encoder is None and spec:
                 from protect.ensemble import EncoderEnsemble
-                encoder = EncoderEnsemble.from_spec(spec, device=self.device)
-                if encoder.skipped:
-                    warnings.warn(f"ensemble members skipped: {sorted(encoder.skipped)}")
-            self.encoder = encoder or load_vae_encoder(
-                m.get("vae", "stabilityai/sd-vae-ft-mse"), m.get("vae_subfolder"), self.device,
-                torch.float16 if self.device.type == "cuda" else torch.float32)
+                ens = EncoderEnsemble.from_spec(spec, device=self.device)
+                if ens.skipped:
+                    warnings.warn(f"ensemble members skipped: {sorted(ens.skipped)}")
+                self.encoder = ens
+            else:
+                self.encoder = encoder or load_vae_encoder(
+                    m.get("vae", "stabilityai/sd-vae-ft-mse"), m.get("vae_subfolder"), self.device,
+                    torch.float16 if self.device.type == "cuda" else torch.float32)
             self.is_pgd = True
         else:
             self.protector, self.pcfg, self.encoder, self.is_pgd = protector, None, encoder, False
 
-    def _one(self, x, eps: float, mask, seed: int):
+    def _one(self, x: torch.Tensor, eps: float, mask: torch.Tensor | None, seed: int) -> torch.Tensor:
         if self.is_pgd:
-            kw = dict(config=self.pcfg, encoder=self.encoder, mask=mask, seed=seed)
-            return self.protector(x, eps, self.codec, **kw)
+            return self.protector(x, eps, self.codec, config=self.pcfg, encoder=self.encoder, mask=mask, seed=seed)
         out = self.protector(x, eps, codec=self.codec)
         if mask is not None:                       # stubs ignore masks: enforce the budget here
             d = (out - x).clamp(-1, 1)
             out = x + self.torch.maximum(self.torch.minimum(d, eps * mask), -eps * mask)
         return out
 
-    def perturbation(self, rgb: np.ndarray, eps_255: float, mask: Optional[np.ndarray] = None,
+    def perturbation(self, rgb: np.ndarray, eps_255: float, mask: np.ndarray | None = None,
                      seed: int = 0) -> np.ndarray:
         """(H, W, 3) float32 perturbation in /255 units with |d| <= eps_255 * mask."""
         torch = self.torch
@@ -153,7 +163,7 @@ class ImageDisruptor:
         cap = eps_255 * (msk[:h, :w, None] if msk is not None else 1.0)
         return np.clip(d, -cap, cap).astype(np.float32)
 
-    def perturbation_lowres(self, rgb: np.ndarray, eps_255: float, mask: Optional[np.ndarray] = None,
+    def perturbation_lowres(self, rgb: np.ndarray, eps_255: float, mask: np.ndarray | None = None,
                             seed: int = 0, short_side: int = 512) -> np.ndarray:
         """Like ``perturbation`` but optimised on a copy downscaled to ``short_side`` and upsampled.
 
@@ -167,11 +177,11 @@ class ImageDisruptor:
             return self.perturbation(rgb, eps_255, mask, seed)
         f = short_side / min(h, w)
         lh, lw = max(8, round(h * f / 8) * 8), max(8, round(w * f / 8) * 8)
-        small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize((lw, lh), Image.BOX))
+        small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize((lw, lh), Image.Resampling.BOX))
         m_small = None
         if mask is not None:
             m = np.clip(mask, 0, 1).astype(np.float32)
-            m_small = np.asarray(Image.fromarray(m, mode="F").resize((lw, lh), Image.BOX))
+            m_small = np.asarray(Image.fromarray(m, mode="F").resize((lw, lh), Image.Resampling.BOX))
         old_tile = self.tile
         if lh * lw <= 1024 * 576:      # one tile (no seams) unless the aspect ratio is extreme
             self.tile = 0
@@ -193,13 +203,13 @@ def luma_only(d: np.ndarray) -> np.ndarray:
 
 # ----------------------------------------------------------------------------- voice
 
-def _band_mask(n: int, sr: int, lo: float = 1000.0, hi: float = 4000.0):
+def _band_mask(n: int, sr: int, lo: float = 1000.0, hi: float = 4000.0) -> torch.Tensor:
     import torch
     f = torch.fft.rfftfreq(n, 1 / sr)
     return ((f >= lo) & (f <= hi)).float()
 
 
-def audio_codec_proxy(x, generator=None):
+def audio_codec_proxy(x: torch.Tensor, generator: torch.Generator | None = None) -> torch.Tensor:
     """Differentiable stand-in for MP3/Opus/phone codecs: random low-pass (3.4-7 kHz),
     8-bit mu-law quantisation (straight-through) and additive noise, at 16 kHz."""
     import torch
@@ -221,7 +231,7 @@ def audio_codec_proxy(x, generator=None):
     return y
 
 
-def load_speaker_encoder(device):
+def load_speaker_encoder(device: str | torch.device) -> Callable[[torch.Tensor], torch.Tensor]:
     """SpeechBrain ECAPA-TDNN as a differentiable (B, N) @16 kHz -> (B, D) module."""
     import torch
     try:
@@ -231,7 +241,7 @@ def load_speaker_encoder(device):
     clf = EncoderClassifier.from_hparams("speechbrain/spkrec-ecapa-voxceleb", run_opts={"device": str(device)})
     clf.eval()
 
-    def encode(w):
+    def encode(w: torch.Tensor) -> torch.Tensor:
         lens = torch.ones(w.shape[0], device=w.device)
         feats = clf.mods.compute_features(w)
         feats = clf.mods.mean_var_norm(feats, lens)
@@ -243,8 +253,8 @@ def load_speaker_encoder(device):
 class VoiceDisruptor:
     """PGD that pushes the speaker embedding of codec(x + delta) away from the true speaker."""
 
-    def __init__(self, device=None, encoder: Optional[Callable] = None, iters: int = 60,
-                 window_s: float = 3.0, seed: int = 0):
+    def __init__(self, device: str | torch.device | None = None, encoder: Callable | None = None, iters: int = 60,
+                 window_s: float = 3.0, seed: int = 0) -> None:
         import torch
         self.torch = torch
         self.device = torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -280,10 +290,10 @@ class VoiceDisruptor:
         return out
 
 
-def try_voice_disruptor(device=None, **kw) -> Optional[VoiceDisruptor]:
+def try_voice_disruptor(device: str | torch.device | None = None, **kw: Any) -> VoiceDisruptor | None:
     """Return a voice disruptor, or ``None`` with a warning if speechbrain is unavailable."""
     try:
         return VoiceDisruptor(device, **kw)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - optional layer: any load failure (package, download, weights) degrades to a warning
         warnings.warn(f"voice disruption disabled (needs torch + speechbrain): {type(e).__name__}: {e}")
         return None

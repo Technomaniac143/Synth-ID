@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import time
 import warnings
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -44,16 +45,16 @@ class MemberSpec:
     """One encoder in the ensemble: model, loss mode, distance and weight."""
     kind: str                         # "vae" | "clip" | "openclip"
     model_id: str
-    subfolder: Optional[str] = None
+    subfolder: str | None = None
     loss: str = "target"              # see LOSS_KINDS
     dist: str = "l2"                  # "l2" | "cosine"
     fp16_ok: bool = True              # safe to run under CUDA fp16 autocast
-    pretrained: Optional[str] = None  # open_clip only
+    pretrained: str | None = None  # open_clip only
     note: str = ""
 
 
 # Encoders an attacker's editing pipeline is likely to run on an uploaded photo.
-REGISTRY: Dict[str, MemberSpec] = {
+REGISTRY: dict[str, MemberSpec] = {
     "sd15_vae": MemberSpec("vae", "stable-diffusion-v1-5/stable-diffusion-v1-5", "vae",
                            note="SD 1.x / 2.x img2img and inpainting latent space"),
     "sd_vae_ft_mse": MemberSpec("vae", "stabilityai/sd-vae-ft-mse",
@@ -97,31 +98,15 @@ def _match(ref: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
 
 
 # ----------------------------------------------------------------------------- encoders
-class CLIPImageEncoder(nn.Module):
-    """Differentiable CLIP image embedding (transformers checkpoint), input (B,3,H,W) in [0,1].
-    Preprocessing mirrors CLIPImageProcessor (shortest side -> size, centre crop, normalise)."""
+class _CLIPPreprocess(nn.Module):
+    """CLIPImageProcessor's resize / centre-crop / normalise, differentiable (shared by both CLIP encoders)."""
 
-    def __init__(self, model_id: str, device="cpu", dtype=torch.float32):
-        super().__init__()
-        from transformers import CLIPVisionModelWithProjection
-        from transformers.utils import logging as hf_logging
-        hf_logging.disable_progress_bar()
-        hf_logging.set_verbosity_error()   # the unused text-tower keys are expected, not an error
-        from .hub import pinned_revision, use_safetensors
-
-        pin = {"revision": pinned_revision(model_id), "use_safetensors": use_safetensors(model_id)}
-        try:
-            m = CLIPVisionModelWithProjection.from_pretrained(  # nosec B615
-                model_id, torch_dtype=dtype, local_files_only=True, **pin)
-        except (OSError, ValueError):
-            m = CLIPVisionModelWithProjection.from_pretrained(model_id, torch_dtype=dtype, **pin)  # nosec B615
-        self.model = m.eval().requires_grad_(False).to(device)
-        self.size = int(m.config.image_size)
-        self.register_buffer("mean", torch.tensor(CLIP_MEAN).view(1, 3, 1, 1), persistent=False)
-        self.register_buffer("std", torch.tensor(CLIP_STD).view(1, 3, 1, 1), persistent=False)
-        self.to(device)
+    size: int
+    mean: torch.Tensor   # registered buffers, (1, 3, 1, 1)
+    std: torch.Tensor
 
     def preprocess(self, x: torch.Tensor) -> torch.Tensor:
+        """Resize the short side, centre-crop and normalise exactly like ``CLIPImageProcessor``."""
         h, w = x.shape[-2:]
         s = self.size / min(h, w)
         nh, nw = max(self.size, round(h * s)), max(self.size, round(w * s))
@@ -130,17 +115,43 @@ class CLIPImageEncoder(nn.Module):
         x = x[..., top:top + self.size, left:left + self.size]
         return (x - self.mean) / self.std
 
+
+class CLIPImageEncoder(_CLIPPreprocess):
+    """Differentiable CLIP image embedding (transformers checkpoint), input (B,3,H,W) in [0,1].
+    Preprocessing mirrors CLIPImageProcessor (shortest side -> size, centre crop, normalise)."""
+
+    def __init__(self, model_id: str, device: str | torch.device = "cpu", dtype: torch.dtype = torch.float32) -> None:
+        super().__init__()
+        from transformers import CLIPVisionModelWithProjection
+        from transformers.utils import logging as hf_logging
+        hf_logging.disable_progress_bar()
+        hf_logging.set_verbosity_error()   # the unused text-tower keys are expected, not an error
+        from .hub import pinned_revision, use_safetensors
+
+        pin: dict[str, Any] = {"revision": pinned_revision(model_id), "use_safetensors": use_safetensors(model_id)}
+        try:
+            m = CLIPVisionModelWithProjection.from_pretrained(  # nosec B615
+                model_id, torch_dtype=dtype, local_files_only=True, **pin)
+        except (OSError, ValueError):
+            m = CLIPVisionModelWithProjection.from_pretrained(model_id, torch_dtype=dtype, **pin)  # nosec B615
+        self.model = m.eval().requires_grad_(False).to(device)
+        self.size = int(cast(int, m.config.image_size))
+        self.register_buffer("mean", torch.tensor(CLIP_MEAN).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(CLIP_STD).view(1, 3, 1, 1), persistent=False)
+        self.to(device)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """CLIP image embedding of (B, 3, H, W) images in [0, 1]."""
         pv = self.preprocess(x).to(next(self.model.parameters()).dtype)
         return self.model(pixel_values=pv).image_embeds.float()
 
 
-class OpenCLIPImageEncoder(nn.Module):
+class OpenCLIPImageEncoder(_CLIPPreprocess):
     """Differentiable open_clip image embedding (optional dependency)."""
 
-    def __init__(self, arch: str, pretrained: str, device="cpu"):
+    def __init__(self, arch: str, pretrained: str, device: str | torch.device = "cpu") -> None:
         super().__init__()
-        import open_clip  # noqa: F401  (ImportError -> member skipped)
+        import open_clip
         model, _, _ = open_clip.create_model_and_transforms(arch, pretrained=pretrained)
         self.model = model.eval().requires_grad_(False).to(device)
         size = model.visual.image_size
@@ -151,26 +162,28 @@ class OpenCLIPImageEncoder(nn.Module):
         self.register_buffer("std", torch.tensor(std).view(1, 3, 1, 1), persistent=False)
         self.to(device)
 
-    preprocess = CLIPImageEncoder.preprocess
-
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """open_clip image embedding of (B, 3, H, W) images in [0, 1]."""
         return self.model.encode_image(self.preprocess(x)).float()
 
 
-_CACHE: Dict[Tuple, nn.Module] = {}
+_CACHE: dict[tuple, nn.Module] = {}
 
 
-def load_member(name: str, device: Union[str, torch.device] = "cpu", dtype: torch.dtype = torch.float32) -> nn.Module:
+def load_member(name: str, device: str | torch.device = "cpu", dtype: torch.dtype = torch.float32) -> nn.Module:
     """Build (and cache) the encoder for a registry name."""
     spec = REGISTRY[name]
     key = (name, str(device), dtype)
     if key not in _CACHE:
+        enc: nn.Module
         if spec.kind == "vae":
             from .encoder import load_vae_encoder
             enc = load_vae_encoder(spec.model_id, spec.subfolder, device=device, dtype=dtype)
         elif spec.kind == "clip":
             enc = CLIPImageEncoder(spec.model_id, device=device, dtype=dtype)
         elif spec.kind == "openclip":
+            if spec.pretrained is None:
+                raise ValueError(f"{name}: an open_clip member needs `pretrained`")
             enc = OpenCLIPImageEncoder(spec.model_id, spec.pretrained, device=device)
         else:
             raise ValueError(f"unknown member kind {spec.kind!r}")
@@ -183,7 +196,7 @@ class Member:
     """One ensemble member: an encoder plus its normalised loss."""
 
     def __init__(self, name: str, encoder: Callable[[torch.Tensor], torch.Tensor], weight: float = 1.0,
-                 loss: str = "target", dist: str = "l2", hybrid_weight: float = 0.5, fp16_ok: bool = True):
+                 loss: str = "target", dist: str = "l2", hybrid_weight: float = 0.5, fp16_ok: bool = True) -> None:
         if loss not in LOSS_KINDS:
             raise ValueError(f"loss must be one of {LOSS_KINDS}")
         if dist not in ("l2", "cosine"):
@@ -192,34 +205,43 @@ class Member:
             raise ValueError("weights must be >= 0")
         self.name, self.encoder, self.weight = name, encoder, float(weight)
         self.loss, self.dist, self.hybrid_weight, self.fp16_ok = loss, dist, hybrid_weight, fp16_ok
-        self.e_orig: Optional[torch.Tensor] = None
-        self.e_target: Optional[torch.Tensor] = None
-        self.scale: Optional[torch.Tensor] = None
+        self.e_orig: torch.Tensor | None = None
+        self.e_target: torch.Tensor | None = None
+        self.scale: torch.Tensor | None = None
         self.seconds = 0.0          # time spent in this member (forward + backward), for profiling
 
     @torch.no_grad()
     def setup(self, x: torch.Tensor, target_img: torch.Tensor) -> None:
+        """Cache the original and target embeddings and this member's loss scale."""
         self.e_orig = self.encoder(x).float()
         self.e_target = self.encoder(target_img).float()
         self.scale = _dist(self.e_orig, _match(self.e_target, self.e_orig), self.dist).clamp_min(1e-8)
 
-    def per_sample(self, e: torch.Tensor, e_ref: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def _state(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(original embedding, target embedding, loss scale); ``setup`` must have run."""
+        if self.e_orig is None or self.e_target is None or self.scale is None:
+            raise RuntimeError(f"member {self.name!r}: call setup() first")
+        return self.e_orig, self.e_target, self.scale
+
+    def per_sample(self, e: torch.Tensor, e_ref: torch.Tensor | None = None) -> torch.Tensor:
         """Normalised loss (B,) for embeddings e of a batch made of repeated copies of the image batch."""
-        scale = _rep(self.scale, e.shape[0])
-        ref = _match(self.e_orig if e_ref is None else e_ref, e)
+        e_orig, e_target, scale0 = self._state()
+        scale = _rep(scale0, e.shape[0])
+        ref = _match(e_orig if e_ref is None else e_ref, e)
         if self.loss == "target":
-            return _dist(e, _match(self.e_target, e), self.dist) / scale
+            return _dist(e, _match(e_target, e), self.dist) / scale
         if self.loss == "shift":
             return -_dist(e, ref, self.dist) / scale
-        return (_dist(e, _match(self.e_target, e), self.dist) - self.hybrid_weight * _dist(e, ref, self.dist)) / scale
+        return (_dist(e, _match(e_target, e), self.dist) - self.hybrid_weight * _dist(e, ref, self.dist)) / scale
 
     @torch.no_grad()
-    def measure(self, y: torch.Tensor) -> Dict[str, List[float]]:
+    def measure(self, y: torch.Tensor) -> dict[str, list[float]]:
         """Deviation of images y (same batch as setup) from the clean image, for reports."""
+        e_orig, e_target, _ = self._state()
         e = self.encoder(y).float()
-        shift = _dist(e, _match(self.e_orig, e), self.dist)
-        to_t = _dist(e, _match(self.e_target, e), self.dist)
-        t0 = _dist(_match(self.e_orig, e), _match(self.e_target, e), self.dist)
+        shift = _dist(e, _match(e_orig, e), self.dist)
+        to_t = _dist(e, _match(e_target, e), self.dist)
+        t0 = _dist(_match(e_orig, e), _match(e_target, e), self.dist)
         return {"shift": shift.tolist(), "rel_shift": (shift / t0.clamp_min(1e-8)).tolist(),
                 "toward_target_pct": (100 * (1 - to_t / t0.clamp_min(1e-8))).tolist()}
 
@@ -227,8 +249,8 @@ class Member:
 class EncoderEnsemble:
     """Weighted ensemble objective used by :func:`protect.protect` (pass it as ``encoder=``)."""
 
-    def __init__(self, members: Iterable[Member], grad: str = "balanced", amp: str = "auto"):
-        self.members: List[Member] = [m for m in members if m.weight > 0]
+    def __init__(self, members: Iterable[Member], grad: str = "balanced", amp: str = "auto") -> None:
+        self.members: list[Member] = [m for m in members if m.weight > 0]
         if not self.members:
             raise ValueError("ensemble needs at least one member with weight > 0")
         if grad not in ("balanced", "sum"):
@@ -236,13 +258,13 @@ class EncoderEnsemble:
         if amp not in ("auto", "on", "off"):
             raise ValueError("amp must be auto|on|off")
         self.grad, self.amp = grad, amp
-        self.skipped: Dict[str, str] = {}
+        self.skipped: dict[str, str] = {}
 
     # -- construction -------------------------------------------------------------------------
     @classmethod
-    def from_spec(cls, weights: Mapping[str, float], device: Union[str, torch.device] = "cpu",
+    def from_spec(cls, weights: Mapping[str, float], device: str | torch.device = "cpu",
                   grad: str = "balanced", amp: str = "auto", strict: bool = False,
-                  loader: Callable[[str, Union[str, torch.device]], nn.Module] = None) -> "EncoderEnsemble":
+                  loader: Callable[[str, str | torch.device], nn.Module] | None = None) -> EncoderEnsemble:
         """Build from {registry name: weight}. Members that fail to load are skipped (unless strict)."""
         loader = loader or (lambda n, d: load_member(n, d))
         members, skipped = [], {}
@@ -264,15 +286,17 @@ class EncoderEnsemble:
         return ens
 
     @property
-    def names(self) -> List[str]:
+    def names(self) -> list[str]:
+        """Member names, in order."""
         return [m.name for m in self.members]
 
-    def weights(self) -> Dict[str, float]:
+    def weights(self) -> dict[str, float]:
+        """Member weights normalised to sum to 1."""
         total = sum(m.weight for m in self.members)
         return {m.name: m.weight / total for m in self.members}
 
     # -- autocast -----------------------------------------------------------------------------
-    def _autocast(self, device: torch.device, member: Member):
+    def _autocast(self, device: torch.device, member: Member) -> torch.autocast:
         on = self.amp == "on" or (self.amp == "auto" and device.type == "cuda")
         if not on or not member.fp16_ok:
             return torch.autocast(device_type=device.type, enabled=False)
@@ -281,12 +305,13 @@ class EncoderEnsemble:
 
     # -- protect() hooks ----------------------------------------------------------------------
     def setup(self, x: torch.Tensor, target_img: torch.Tensor) -> None:
+        """Prepare every member for one image batch (see ``Member.setup``)."""
         for m in self.members:
             with self._autocast(x.device, m):
                 m.setup(x, target_img)
 
-    def loss_and_grad(self, y: torch.Tensor, e_ref_imgs: Optional[torch.Tensor] = None
-                      ) -> Tuple[torch.Tensor, Dict[str, float]]:
+    def loss_and_grad(self, y: torch.Tensor, e_ref_imgs: torch.Tensor | None = None
+                      ) -> tuple[torch.Tensor, dict[str, float]]:
         """Gradient of the combined objective w.r.t. the codec output y (any batch of copies of the
         image batch), one member graph at a time (peak memory = one encoder's graph).
 
@@ -294,7 +319,7 @@ class EncoderEnsemble:
         """
         y_leaf = y.detach().requires_grad_(True)
         total = torch.zeros_like(y_leaf)
-        losses: Dict[str, float] = {}
+        losses: dict[str, float] = {}
         w = self.weights()
         for m in self.members:
             t0 = time.perf_counter()
@@ -314,7 +339,8 @@ class EncoderEnsemble:
         return total, losses
 
     @torch.no_grad()
-    def measure(self, y: torch.Tensor) -> Dict[str, Dict[str, List[float]]]:
+    def measure(self, y: torch.Tensor) -> dict[str, dict[str, list[float]]]:
+        """Each member's distance to the original and to the target for images ``y``."""
         out = {}
         for m in self.members:
             with self._autocast(y.device, m):

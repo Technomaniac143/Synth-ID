@@ -10,10 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ helpers (test
 torch = pytest.importorskip("torch")
 nn = torch.nn
 
-from synthid import wm_image  # noqa: E402
-from synthid.disrupt import ImageDisruptor, VoiceDisruptor, audio_codec_proxy, luma_only  # noqa: E402
-from synthid.pipeline import Settings, protect_image_array  # noqa: E402
-from test_synthid import KEY, TAG, jpeg, natural_image  # noqa: E402
+from test_synthid import KEY, TAG, jpeg, natural_image
+
+from synthid import wm_image
+from synthid.disrupt import ImageDisruptor, VoiceDisruptor, audio_codec_proxy, luma_only
+from synthid.pipeline import Settings, protect_image_array
 
 
 class MockVAE(nn.Module):
@@ -38,16 +39,20 @@ def test_image_disruptor_budget_tiling_odd_size(disruptor):
     rgb = natural_image(70, 90)                                   # not a multiple of 8 or of the tile
     mask = np.full((70, 90), 0.5, np.float32)
     d = disruptor.perturbation(rgb, 7, mask, seed=1)
-    assert d.shape == (70, 90, 3) and np.abs(d).max() <= 3.5 + 1e-4 and np.abs(d).max() > 0.5
+    assert d.shape == (70, 90, 3)
+    assert np.abs(d).max() <= 3.5 + 1e-4
+    assert np.abs(d).max() > 0.5
 
 
 def test_pipeline_with_pgd_keeps_budget_and_watermark(disruptor):
     disruptor.pcfg.iters = 3
     x = natural_image(256, 256, seed=7)
     res = protect_image_array(x, TAG, KEY, Settings(eps_255=10, wm_strength_255=3), disruptor, seed=2)
-    assert res["disrupted"] and res["linf_255"] <= 10
+    assert res["disrupted"]
+    assert res["linf_255"] <= 10
     r = wm_image.detect(jpeg(res["rgb"], 75), KEY)
-    assert r["detected"] and r["owner_tag"] == TAG
+    assert r["detected"]
+    assert r["owner_tag"] == TAG
 
 
 def test_stub_protector_through_disruptor():
@@ -60,7 +65,8 @@ def test_stub_protector_through_disruptor():
 def test_luma_only_projection():
     d = np.random.default_rng(0).uniform(-5, 5, (8, 8, 3)).astype(np.float32)
     l = luma_only(d)
-    assert np.allclose(l[..., 0], l[..., 1]) and np.abs(l).max() <= 5 + 1e-5
+    assert np.allclose(l[..., 0], l[..., 1])
+    assert np.abs(l).max() <= 5 + 1e-5
 
 
 def test_audio_codec_proxy_differentiable():
@@ -78,12 +84,15 @@ def test_voice_disruptor_with_mock_encoder():
     x = 0.3 * np.sin(2 * np.pi * 200 * t) * np.sin(2 * np.pi * 3 * t) ** 2
     bound = np.full_like(x, 0.01)
     d = vd.perturbation(x, bound)
-    assert d.shape == x.shape and np.abs(d).max() <= 0.01 + 1e-6 and np.abs(d).max() > 0
+    assert d.shape == x.shape
+    assert np.abs(d).max() <= 0.01 + 1e-6
+    assert np.abs(d).max() > 0
 
 
 def test_parse_ensemble():
     from synthid.disrupt import parse_ensemble
-    assert parse_ensemble(None) == {} and parse_ensemble("") == {}
+    assert parse_ensemble(None) == {}
+    assert parse_ensemble("") == {}
     assert parse_ensemble("sd_vae_ft_mse=1, clip_laion_b32=0.5,sdxl_vae") == \
         {"sd_vae_ft_mse": 1.0, "clip_laion_b32": 0.5, "sdxl_vae": 1.0}
     assert parse_ensemble({"a": 2}) == {"a": 2.0}
@@ -97,7 +106,9 @@ def test_image_disruptor_with_ensemble_and_mask():
     rgb = natural_image(70, 90)
     mask = np.full((70, 90), 0.5, np.float32)
     out = d.perturbation(rgb, 7, mask, seed=1)
-    assert out.shape == (70, 90, 3) and np.abs(out).max() <= 3.5 + 1e-4 and np.abs(out).max() > 0.5
+    assert out.shape == (70, 90, 3)
+    assert np.abs(out).max() <= 3.5 + 1e-4
+    assert np.abs(out).max() > 0.5
 
 
 def test_perturbation_lowres_budget_and_single_tile(disruptor):
@@ -111,7 +122,8 @@ def test_perturbation_lowres_budget_and_single_tile(disruptor):
     finally:
         disruptor.on_tile = None
     assert d.shape == (270, 480, 3)
-    assert np.all(np.abs(d) <= 7 * mask[..., None] + 1e-4) and np.abs(d).max() > 0.5
+    assert np.all(np.abs(d) <= 7 * mask[..., None] + 1e-4)
+    assert np.abs(d).max() > 0.5
     assert tiles == [(1, 1)]                                      # one low-res tile, not 5x8 full-res tiles
     assert disruptor.tile == 64                                   # tile size restored afterwards
     small = disruptor.perturbation_lowres(natural_image(48, 60), 7, None, seed=1, short_side=64)

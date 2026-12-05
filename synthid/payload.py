@@ -11,8 +11,6 @@ uncoded bits, and the CRC makes false positives on un-watermarked media ~2^-16 p
 """
 from __future__ import annotations
 
-from typing import Optional, Tuple
-
 import numpy as np
 
 OWNER_BITS = 32
@@ -111,7 +109,7 @@ def encode_owner(tag: int) -> np.ndarray:
     return conv_encode(info)
 
 
-def decode_owner(soft: np.ndarray) -> Tuple[Optional[int], float]:
+def decode_owner(soft: np.ndarray) -> tuple[int | None, float]:
     """Soft coded bits -> (owner tag or None if the CRC fails, estimated coded-bit error rate)."""
     info = viterbi_decode(np.asarray(soft, dtype=np.float64))
     tag_bits, crc_bits = info[:OWNER_BITS], info[OWNER_BITS:INFO_BITS]

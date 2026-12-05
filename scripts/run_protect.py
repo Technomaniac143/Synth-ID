@@ -25,18 +25,19 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root (protect/ + eval/)
 
-from protect import ProtectConfig, load_codec, protect  # noqa: E402
-from protect.encoder import DEFAULT_MODEL_ID, DEFAULT_SUBFOLDER, load_vae_encoder  # noqa: E402
-from protect.io import list_images, load_image, save_image  # noqa: E402
-from protect.metrics import lpips_dist, psnr, real_jpeg, ssim  # noqa: E402
-from protect.targets import make_target_latent  # noqa: E402
+from protect import ProtectConfig, load_codec, protect
+from protect.encoder import DEFAULT_MODEL_ID, DEFAULT_SUBFOLDER, load_vae_encoder
+from protect.io import list_images, load_image, save_image
+from protect.metrics import lpips_dist, psnr, real_jpeg, ssim
+from protect.targets import make_target_latent
 
 
-def l2(a, b):
+def l2(a: torch.Tensor, b: torch.Tensor) -> float:
+    """Mean squared latent distance."""
     return (a - b).pow(2).mean().item()
 
 
-def main():  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.md
+def _parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True, help="image file or folder")
     ap.add_argument("--out", required=True)
@@ -54,33 +55,72 @@ def main():  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--fp16", action="store_true", help="fp16 VAE (CUDA only)")
     args = ap.parse_args()
-
     if args.size and args.size % 8:
         ap.error("--size must be a multiple of 8")
     if args.fp16 and args.device == "cpu":
         ap.error("--fp16 requires CUDA")
+    return args
 
+
+def _config(args: argparse.Namespace) -> ProtectConfig:
     cfg = ProtectConfig.from_dict(json.loads(Path(args.config).read_text())) if args.config else ProtectConfig()
     if args.iters:
         cfg.iters = args.iters
     if args.target:
         cfg.target = args.target
-    eps_list = [e / 255 for e in args.eps] if args.eps else [cfg.eps]
     cfg.validate()
+    return cfg
 
+
+def _measure(x: torch.Tensor, xp: torch.Tensor, info: dict, enc: torch.nn.Module, z0: torch.Tensor,
+             zt: torch.Tensor | None, jpeg_qualities: list[int]) -> dict:
+    """Visibility, latent disruption, and a real-JPEG survival spot check for one protected image."""
+    row = {
+        "seconds": round(info["seconds"], 2), "linf_255": round(info["linf"] * 255, 3),
+        "psnr": round(psnr(x, xp), 3), "ssim": round(ssim(x, xp), 5), "lpips": lpips_dist(x, xp),
+        "latent_shift_l2": info["latent_shift_l2"][0], "final_loss": info["loss_history"][-1],
+    }
+    with torch.no_grad():
+        if zt is not None:
+            row["target_l2_orig"] = l2(z0, zt)
+            row["target_l2_prot"] = l2(enc(xp), zt)
+        for q in jpeg_qualities:
+            zj, zj0 = enc(real_jpeg(xp, q)), enc(real_jpeg(x, q))
+            row[f"jpeg{q}_shift_l2"] = l2(zj, zj0)
+            if zt is not None:
+                row[f"jpeg{q}_target_l2"] = l2(zj, zt)
+    return row
+
+
+def _write_summary(rows: list[dict], path: Path) -> None:
+    """Mean of every numeric column per eps."""
+    keys = [k for k in rows[0] if k not in ("image", "eps_255")]
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["eps_255", "n", *keys])
+        for eps in sorted({r["eps_255"] for r in rows}):
+            rs = [r for r in rows if r["eps_255"] == eps]
+            means = []
+            for k in keys:
+                vals = [r[k] for r in rs if isinstance(r.get(k), (int, float)) and r[k] != float("inf")]
+                means.append(round(sum(vals) / len(vals), 5) if vals else "")
+            w.writerow([eps, len(rs), *means])
+
+
+def main() -> None:
+    """Protect every image at every eps and write per-image rows plus a per-eps summary."""
+    args = _parse_args()
+    cfg = _config(args)
+    eps_list = [e / 255 for e in args.eps] if args.eps else [cfg.eps]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     codec = load_codec(args.codec)
     torch.manual_seed(cfg.seed)
     enc = load_vae_encoder(args.model, args.subfolder or None, args.device,
                            torch.float16 if args.fp16 else torch.float32)
-
-    paths = list_images(args.input)
-    if args.limit:
-        paths = paths[: args.limit]
+    paths = list_images(args.input)[: args.limit or None]
     if not paths:
         sys.exit(f"No images found in {args.input}")
-
     (out / "run_config.json").write_text(json.dumps({
         "config": cfg.to_dict(), "eps_list_255": [e * 255 for e in eps_list], "args": vars(args),
         "torch": torch.__version__, "python": platform.python_version(),
@@ -91,50 +131,20 @@ def main():  # noqa: C901 - long option pipeline; split tracked in CONTRIBUTING.
         for p in paths:
             x = load_image(p, size=args.size or None).to(args.device)
             H, W = x.shape[-2:]
-            zt = make_target_latent(enc, cfg.target, H, W, device=args.device, seed=cfg.seed) \
-                if cfg.mode != "shift" else None
+            zt = None
+            if cfg.mode != "shift":
+                zt = make_target_latent(enc, cfg.target, H, W, device=args.device, seed=cfg.seed)
             with torch.no_grad():
                 z0 = enc(x)
             for eps in eps_list:
                 xp, info = protect(x, eps, codec, config=cfg, encoder=enc, target_latent=zt, return_info=True)
                 save_image(xp, out / f"eps{round(eps * 255)}" / f"{p.stem}.png")
-                row = {
-                    "image": p.name, "eps_255": round(eps * 255, 3), "seconds": round(info["seconds"], 2),
-                    "linf_255": round(info["linf"] * 255, 3),
-                    "psnr": round(psnr(x, xp), 3), "ssim": round(ssim(x, xp), 5),
-                    "lpips": lpips_dist(x, xp),
-                    "latent_shift_l2": info["latent_shift_l2"][0],
-                    "final_loss": info["loss_history"][-1],
-                }
-                with torch.no_grad():
-                    if zt is not None:
-                        row["target_l2_orig"] = l2(z0, zt)
-                        row["target_l2_prot"] = l2(enc(xp), zt)
-                    for q in args.jpeg:
-                        # survival spot check: does the latent effect persist after real JPEG?
-                        zj = enc(real_jpeg(xp, q))
-                        zj0 = enc(real_jpeg(x, q))
-                        row[f"jpeg{q}_shift_l2"] = l2(zj, zj0)
-                        if zt is not None:
-                            row[f"jpeg{q}_target_l2"] = l2(zj, zt)
+                row = {"image": p.name, "eps_255": round(eps * 255, 3), **_measure(x, xp, info, enc, z0, zt, args.jpeg)}
                 rows.append(row)
                 f.write(json.dumps(row) + "\n")
                 f.flush()
                 print(json.dumps(row))
-
-    keys = [k for k in rows[0] if k not in ("image",)]
-    with open(out / "summary.csv", "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["eps_255", "n"] + [k for k in keys if k != "eps_255"])
-        for eps in sorted({r["eps_255"] for r in rows}):
-            rs = [r for r in rows if r["eps_255"] == eps]
-            means = []
-            for k in keys:
-                if k == "eps_255":
-                    continue
-                vals = [r[k] for r in rs if isinstance(r.get(k), (int, float)) and r[k] != float("inf")]
-                means.append(round(sum(vals) / len(vals), 5) if vals else "")
-            w.writerow([eps, len(rs)] + means)
+    _write_summary(rows, out / "summary.csv")
     print(f"\nWrote {out / 'summary.csv'}")
 
 

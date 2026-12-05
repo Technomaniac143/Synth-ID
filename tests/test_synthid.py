@@ -114,7 +114,8 @@ def test_image_wm_budget_and_quality(marked):
 def test_image_wm_survives(marked, attack):
     _, xw = marked
     r = wm_image.detect(attack(xw), KEY)
-    assert r["detected"] and r["owner_tag"] == TAG, r
+    assert r["detected"], r
+    assert r["owner_tag"] == TAG, r
 
 
 def test_image_wm_no_false_positive(marked):
@@ -129,12 +130,16 @@ def test_magnified_grid_for_large_media():
     x = natural_image(768, 896, seed=2)
     xw = wm_image.embed(x, TAG, KEY, 3.0, k=2)
     r = wm_image.detect(jpeg(xw, 70, 0.5), KEY)                   # platform downscale
-    assert r["detected"] and r["owner_tag"] == TAG and abs(r["scale"] - 1.0) < 0.05
+    assert r["detected"]
+    assert r["owner_tag"] == TAG
+    assert abs(r["scale"] - 1.0) < 0.05
     big = natural_image(1536, 1792, seed=8)                       # x3 grid, verified at native size
     bw = wm_image.embed(big, TAG, KEY, 3.0)
     for f in (1.0, 0.25):
         r = wm_image.detect(jpeg(bw, 75, f), KEY)
-        assert r["detected"] and r["owner_tag"] == TAG and abs(r["scale"] - 3 * f) < 0.1 * 3 * f, (f, r)
+        assert r["detected"], (f, r)
+        assert r["owner_tag"] == TAG, (f, r)
+        assert abs(r["scale"] - 3 * f) < 0.1 * 3 * f, (f, r)
 
 
 # ----------------------------------------------------------------------------- audio watermark
@@ -150,7 +155,8 @@ def test_audio_wm_detect_and_quality(voice):
     snr = 10 * np.log10((x ** 2).sum() / ((xw - x) ** 2).sum())
     assert snr > 30
     r = wm_audio.detect(xw, sr, KEY)
-    assert r["detected"] and r["owner_tag"] == TAG
+    assert r["detected"]
+    assert r["owner_tag"] == TAG
     assert not wm_audio.detect(x, sr, KEY)["detected"]
 
 
@@ -171,17 +177,20 @@ def test_vault_records_encrypted_and_deletable(vault):
     r = vault.add("alice", "image", "ab" * 32, seed=7, retention_days=1)
     assert r["_stored_bytes"] < 1024
     raw = vault.records_path.read_text()
-    assert "alice" not in raw and "ab" * 32 not in raw            # ciphertext only
+    assert "alice" not in raw
+    assert "ab" * 32 not in raw
     assert vault.find(owner_tag=vault.owner_tag("Alice"))[0]["id"] == r["id"]
     vault.add("bob", "audio", "cd" * 32, seed=1, retention_days=-1)  # already expired
     assert [x["owner"] for x in vault.records()] == ["alice"]
     assert vault.purge_expired() == 1
-    assert vault.delete(owner="alice") == 1 and vault.records() == []
+    assert vault.delete(owner="alice") == 1
+    assert vault.records() == []
 
 
 def test_vault_key_is_stable(tmp_path):
     a, b = Vault(tmp_path), Vault(tmp_path)
-    assert a.wm_key == b.wm_key and a.owner_tag("x") == b.owner_tag("x")
+    assert a.wm_key == b.wm_key
+    assert a.owner_tag("x") == b.owner_tag("x")
     assert Vault(tmp_path / "other").wm_key != a.wm_key
 
 
@@ -202,10 +211,12 @@ def test_total_budget_with_disruption_and_survival():
     st = Settings(eps_255=10, wm_strength_255=3)
     res = protect_image_array(x, TAG, KEY, st, NoiseDisruptor(), seed=1)
     out = res["rgb"]
-    assert res["disrupted"] and res["eps_disrupt_255"] == 7
+    assert res["disrupted"]
+    assert res["eps_disrupt_255"] == 7
     assert np.abs(out.astype(int) - x.astype(int)).max() <= 10
     r = wm_image.detect(jpeg(out, 60), KEY)
-    assert r["detected"] and r["owner_tag"] == TAG
+    assert r["detected"]
+    assert r["owner_tag"] == TAG
 
 
 def test_protect_and_verify_image_file(tmp_path, vault):
@@ -214,15 +225,20 @@ def test_protect_and_verify_image_file(tmp_path, vault):
     st = Settings(disrupt="off", delete_original=True)
     rep = protect_file(src, "Kamesh", settings=st, vault=vault, cfg={})
     out = tmp_path / "photo.protected.jpg"
-    assert out.exists() and not src.exists() and rep["original_deleted"]
-    assert rep["codec_aware"] and abs(rep["size_delta_pct"]) < 5
+    assert out.exists()
+    assert not src.exists()
+    assert rep["original_deleted"]
+    assert rep["codec_aware"]
+    assert abs(rep["size_delta_pct"]) < 5
     assert rep["self_verify"]["owner_tag"] == vault.owner_tag("Kamesh")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["photo.protected.jpg", "vault"]  # no sidecar
     v = verify_file(out, vault=vault)
-    assert v["owners"] == ["Kamesh"] and v["exact_file_record"] == rep["record_id"]
+    assert v["owners"] == ["Kamesh"]
+    assert v["exact_file_record"] == rep["record_id"]
     Image.fromarray(jpeg(np.asarray(Image.open(out)), 50, 0.75)).save(tmp_path / "reup.png")
     v2 = verify_file(tmp_path / "reup.png", vault=vault)
-    assert v2["owners"] == ["Kamesh"] and v2["exact_file_record"] is None
+    assert v2["owners"] == ["Kamesh"]
+    assert v2["exact_file_record"] is None
 
 
 def test_router_sniffs_content_not_extension(tmp_path):
@@ -239,7 +255,8 @@ def test_protect_and_verify_audio_file(tmp_path, vault):
     write_audio(src, np.repeat(x, 2, 1), sr, bit_rate=128000)
     assert detect_modality(src)[0] == "audio"
     rep = protect_file(src, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={})
-    assert rep["self_verify"]["detected"] and rep["snr_db"] > 30
+    assert rep["self_verify"]["detected"]
+    assert rep["snr_db"] > 30
     low = tmp_path / "low.opus"
     subprocess.run([FF, "-v", "error", "-i", rep["output"], "-c:a", "libopus", "-b:a", "24k", str(low)], check=True)
     assert verify_file(low, vault=vault)["owners"] == ["Kamesh"]
@@ -258,13 +275,15 @@ def test_protect_and_verify_video_with_audio(tmp_path, vault):
                     "-c:a", "aac", "-b:a", "128k", str(src)], check=True)
     assert detect_modality(src)[0] == "video"
     rep = protect_file(src, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={})
-    assert rep["frames"] == 250 and rep["self_verify"]["binding"] == "match"
+    assert rep["frames"] == 250
+    assert rep["self_verify"]["binding"] == "match"
     assert rep["psnr_db_keyframes"] > 38
     re = tmp_path / "re.mp4"
     subprocess.run([FF, "-v", "error", "-i", rep["output"], "-c:v", "libx264", "-crf", "26",
                     "-c:a", "libmp3lame", "-b:a", "96k", str(re)], check=True)
     v = verify_file(re, vault=vault)
-    assert v["owners"] == ["Kamesh"] and v["binding"] == "match", (v["binding"], v["sync_z"], v["bit_error_rate"], v.get("audio"))
+    assert v["owners"] == ["Kamesh"], v
+    assert v["binding"] == "match", (v["binding"], v["sync_z"], v["bit_error_rate"], v.get("audio"))
     swapped = tmp_path / "swapped.mp4"                              # face kept, voice replaced
     subprocess.run([FF, "-v", "error", "-i", str(re), "-f", "lavfi", "-i", "sine=f=300:d=10",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", str(swapped)], check=True)
@@ -297,11 +316,14 @@ def _clip(path, w, h, seconds=4, fps=25, audio=False, rotate=0):
 def test_rotated_phone_video_comes_out_upright(tmp_path, vault):
     src = _clip(tmp_path / "phone.mp4", 320, 240, rotate=90)
     info = media_io.video_info(src)
-    assert info.rotation == 90 and (info.width, info.height) == (240, 320)    # upright, as decoded
+    assert info.rotation == 90
+    assert (info.width, info.height) == (240, 320)
     first = next(media_io.iter_frames(src, info, 1))[0]
     rep = protect_file(src, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={})
     out = media_io.video_info(rep["output"])
-    assert out.rotation == 0 and (out.width, out.height) == (240, 320) and rep["rotation"] == 90
+    assert out.rotation == 0
+    assert (out.width, out.height) == (240, 320)
+    assert rep["rotation"] == 90
     prot = next(media_io.iter_frames(rep["output"], out, 1))[0]
     assert psnr_np(first, prot) > 30                                           # same picture, not scrambled
     assert verify_file(rep["output"], vault=vault)["owners"] == ["Kamesh"]
@@ -318,9 +340,12 @@ def test_odd_size_video_and_progress(tmp_path, vault):
     rep = protect_file(odd, "Kamesh", settings=Settings(disrupt="off", voice_disrupt="off"), vault=vault, cfg={},
                        progress=lambda f, text: steps.append(f))
     out = media_io.video_info(rep["output"])
-    assert (out.width, out.height) == (320, 240) and rep["frames"] == 75       # padded to even, all frames
+    assert (out.width, out.height) == (320, 240)
+    assert rep["frames"] == 75
     assert rep["self_verify"]["detected"]
-    assert steps and steps == sorted(steps) and steps[-1] >= 0.95
+    assert steps
+    assert steps == sorted(steps)
+    assert steps[-1] >= 0.95
 
 
 def psnr_np(a, b):
@@ -345,11 +370,13 @@ def test_cli_roundtrip(tmp_path, monkeypatch):
 
 def test_web_rng_and_tags_match_the_page():
     """Reference values from web/protect.html's own hashStr / rng, run in Node."""
-    assert wm_image._fnv1a("") == 2166136261 and wm_image._fnv1a("a") == 0xE40C292C
+    assert wm_image._fnv1a("") == 2166136261
+    assert wm_image._fnv1a("a") == 0xE40C292C
     r = wm_image._mulberry32(0)
     assert [round(r(), 10) for _ in range(3)] == [0.2664292087, 0.0003297457, 0.2232720274]
     lay = wm_image.layout(wm_image.DEMO_WEB_KEY)
-    assert (lay.bit_of < 0).sum() == wm_image.N_SYNC and set(np.unique(lay.chips)) == {-1.0, 1.0}
+    assert (lay.bit_of < 0).sum() == wm_image.N_SYNC
+    assert set(np.unique(lay.chips)) == {-1.0, 1.0}
 
 
 def test_verify_reads_browser_marks(tmp_path, vault):
@@ -362,8 +389,11 @@ def test_verify_reads_browser_marks(tmp_path, vault):
         marked = wm_image.embed(img, wm_image.web_owner_tag(wk, "Alice"), wk, 3.0)
         Image.fromarray(marked).save(tmp_path / "b.jpg", "JPEG", quality=70)
         r = verify_file(tmp_path / "b.jpg", vault=vault)
-        assert r["detected"] and r["scheme"] == scheme and r["owners"] == ["Alice"], r
+        assert r["detected"], r
+        assert r["scheme"] == scheme, r
+        assert r["owners"] == ["Alice"], r
     r = verify_file(tmp_path / "py.png", vault=vault)
-    assert r["scheme"] == "python" and r["owners"] == ["Alice"]
+    assert r["scheme"] == "python"
+    assert r["owners"] == ["Alice"]
     Image.fromarray(img).save(tmp_path / "u.jpg", "JPEG", quality=70)
     assert not verify_file(tmp_path / "u.jpg", vault=vault)["detected"]

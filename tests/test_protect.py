@@ -1,10 +1,10 @@
 """Fast tests with a tiny mock encoder (no model download). Run: python -m pytest tests -q"""
+import pytest
 import torch
 import torch.nn as nn
-import pytest
 
 from protect import ProtectConfig, identity_codec, load_codec, protect
-from protect.metrics import psnr, ssim, real_jpeg
+from protect.metrics import psnr, real_jpeg, ssim
 
 
 class MockEncoder(nn.Module):
@@ -46,7 +46,8 @@ def test_linf_and_range(enc, img, eps):
     out = protect(img, eps, encoder=enc, iters=10)
     assert out.shape == img.shape
     assert (out - img).abs().max().item() <= eps + 1e-6
-    assert out.min() >= 0 and out.max() <= 1
+    assert out.min() >= 0
+    assert out.max() <= 1
     assert not out.requires_grad
 
 
@@ -73,7 +74,8 @@ def test_codec_called_with_quality(enc, img):
         return x
 
     protect(img, 8 / 255, codec, encoder=enc, iters=5, quality_range=(30, 95), eot_samples=2)
-    assert len(seen) == 10 and all(30 <= q <= 95 for q in seen)
+    assert len(seen) == 10
+    assert all(30 <= q <= 95 for q in seen)
 
 
 def test_codec_without_quality_gets_plain_call(enc, img):
@@ -112,14 +114,14 @@ def test_config_roundtrip_and_validation():
     cfg = ProtectConfig.from_dict({"eps": 0.03, "quality_range": [30, 95]})
     assert cfg.quality_range == (30, 95)
     assert ProtectConfig.from_dict(cfg.to_dict()) == cfg
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Unknown ProtectConfig keys"):
         ProtectConfig.from_dict({"bogus": 1})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="eps must be in"):
         ProtectConfig(eps=8).validate()
 
 
 def test_bad_input(enc):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"image values must be in \[0,1\]"):
         protect(torch.rand(1, 3, 32, 32) * 2, 8 / 255, encoder=enc, iters=1)
 
 
@@ -127,7 +129,7 @@ def test_load_codec():
     assert load_codec("identity") is identity_codec
     assert load_codec(None) is identity_codec
     assert load_codec("protect.codec:identity_codec") is identity_codec
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Codec spec must be"):
         load_codec("nocolon")
 
 
@@ -136,7 +138,8 @@ def test_metrics(img):
     assert ssim(x, x) == pytest.approx(1.0, abs=1e-5)
     assert psnr(x, x) == float("inf")
     y = real_jpeg(x, 75)
-    assert y.shape == x.shape and 0 < ssim(x, y) < 1
+    assert y.shape == x.shape
+    assert 0 < ssim(x, y) < 1
 
 
 # ---------------------------------------------------------------- integration additions

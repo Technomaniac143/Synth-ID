@@ -1,28 +1,91 @@
 <div align="center">
 
-# Synth-ID
+# Synth-ID: Deepfake Shield & Live Fake-Media Detector
 
-**Proactive Deepfake Shield — Adversarial image poisoning engineered to survive social-media compression.**
+**A dual-defense platform that poisons media against AI cloning and detects deepfakes live in video calls.**
 
 [![CI](https://github.com/Technomaniac143/Synth-ID/actions/workflows/ci.yml/badge.svg)](https://github.com/Technomaniac143/Synth-ID/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![Lint](https://img.shields.io/badge/lint-ruff-D7FF64)
+![Types](https://img.shields.io/badge/types-mypy-2A6DB2)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![PyTorch](https://img.shields.io/badge/PyTorch-CUDA%20%7C%20CPU-EE4C2C?logo=pytorch&logoColor=white)
-![Target](https://img.shields.io/badge/target-SD%201.5%20VAE-8A2BE2)
-![Interface](https://img.shields.io/badge/interface-Gradio-F97316?logo=gradio&logoColor=white)
+![Interface](https://img.shields.io/badge/interface-Gradio%20%7C%20Chrome-F97316?logo=gradio&logoColor=white)
 
 </div>
 
 ---
 
-## Executive Summary
+## The Problem
 
-With just a 10-second voice note or a handful of public photos from social media, bad actors can synthesize convincing deepfakes to defraud families, impersonate executives on live video calls, or spread disinformation. Waiting to verify manipulated media *after* it has gone viral is too late.
+With just a 10-second voice note or a few public photos from social media, scammers can now create frighteningly realistic fake videos and cloned voices to cheat families, impersonate bosses on video calls, or spread false news. Waiting to check whether a video is fake after it has already gone viral is too late.
 
-**Synth-ID** is the **proactive image-shielding engine** for a **Deepfake Shield & Live Fake-Media Detector** platform. Before a creator publishes a photo online, Synth-ID injects a bounded adversarial perturbation that steers generative models' internal representation (the Stable Diffusion 1.5 VAE latent space) toward a meaningless "junk" target—causing downstream AI editors and face-swappers to output broken, unusable artifacts.
+People need a **two-way defense**:
 
-Unlike naive perturbations that are stripped away the moment an image is uploaded, Synth-ID optimizes **through a differentiable JPEG codec with random resizes, crops, shifts, and blur (Expectation over Transformation)** so the protection persists through real-world social-media re-compression pipelines.
+1. **Protect before sharing:** a way to protect their real photos, videos and voices *before* they go online.
+2. **Detect while it happens:** a fast detector that spots fake faces and cloned voices *live*, during the call.
+
+Synth-ID is both halves, running entirely on the user's own machine.
+
+| Defense | What the user gets | Where it lives |
+|---|---|---|
+| **1. Shield Studio** (before posting) | Photo, video and voice clip go in; they come out looking and sounding the same, carrying an **invisible protective layer** that makes AI face-swappers, image editors and voice cloners produce junk, plus a keyed **owner-ID stamp** that shows who published the file and whether it was altered. | `demo/app.py` (Photo · Video · Voice · Verify tabs), `python -m synthid`, `web/protect.html` (offline, in the browser) |
+| **2. Live Fake-Media Detector** (during a call) | A Chrome extension that scores the call's faces and voice **every second**, flashes a clear green / amber / red alert, and highlights **the exact suspicious seconds and face regions**. | `extension/` + local service `python -m detect` |
+
+---
+
+## The Scenario, Step by Step
+
+### Part 1: A creator protects a new photo and voice clip before posting
+
+```mermaid
+flowchart LR
+    C["Creator's photo<br/>+ voice clip"] --> S["Shield Studio<br/>Photo / Voice tab"]
+    S --> P["Protected files<br/>look & sound normal"]
+    P --> U["Posted online<br/>(JPEG / resize / re-encode)"]
+    U --> AI["Scammer's AI<br/>face-swap · img2img · voice clone"]
+    AI --> J["Broken junk output"]
+    U --> V["Verify tab<br/>owner + was it altered?"]
+
+    style S fill:#1d4ed8,color:#fff,stroke:#1e3a8a
+    style J fill:#b91c1c,color:#fff,stroke:#7f1d1d
+    style V fill:#15803d,color:#fff,stroke:#14532d
+```
+
+| What the scenario asks | What Synth-ID does | Code |
+|---|---|---|
+| *"runs their new photo and voice clip through your Shield Studio"* | `python demo/app.py` opens Shield Studio: drop a photo on the **Photo** tab, a voice clip on the **Voice** tab (upload or record), a clip on the **Video** tab, and press **Protect**. Each output keeps the original's resolution and format, saved as `name.protected.ext`. The same pipeline runs from the command line (`python -m synthid protect`) and, for photos and video, offline in the browser (`web/protect.html`). | `demo/app.py`, `synthid/pipeline.py` |
+| *"looks and sounds completely normal to humans"* | Photos and video: no pixel moves by more than **10/255** in total (3/255 owner stamp + 7/255 protective layer, `configs/default.yaml`), and a perceptual mask puts the change into texture, so smooth skin and sky get only a fraction of it. The lighter **Invisible** setting (4/255) measures **43.8 dB PSNR, SSIM 0.991**, with no visible change at 100% zoom ([Section 8](#8-visibility-vs-protection-trade-off)). Voice: the stamp sits 18 dB below the voice in its own frequency band, and the anti-cloning layer stays 20 dB under the speech envelope. | `protect/attack.py`, `synthid/wm_audio.py` |
+| *"adds an invisible protective layer"* | **Images and video:** projected gradient descent shifts what the AI's image encoder (Stable Diffusion VAE, optionally a CLIP ensemble) "sees" toward a meaningless target. It is optimised *through* a differentiable JPEG codec with random resizes, crops and blur, so it **survives social-media re-compression**. Video gets this on every keyframe. **Voice:** the same idea against a speaker-identity encoder in the 1–4 kHz band (enabled when `speechbrain` is installed; the Voice tab says whether it ran). | `protect/`, `eval/codec.py`, `synthid/disrupt.py`, `synthid/video.py` |
+| *"and a tamper-proof stamp"* | Every photo, video and voice clip carries an **owner-ID stamp**: a keyed, error-corrected watermark that survives JPEG, resizing, cropping and re-encoding but cannot be read or forged without the owner's vault key (marks made with the browser page's public demo key are labelled as such). The **Verify** tab reads it back and says whether the file is **the exact file as protected** or **changed since** (its hash is checked against an AES-256-GCM encrypted record). In a video the same ID sits in the frames *and* the audio, so a **swapped face or swapped voice shows up as a mismatch**. | `synthid/wm_image.py`, `synthid/wm_audio.py`, `synthid/vault.py`, `synthid/payload.py` |
+| *"AI face-swappers and voice cloners produce broken junk when they try to copy it"* | The protective layer targets the encoders that generative editors build on, so their output degrades. This is checked against a **random-noise baseline** after real JPEG, WebP, rescale, crop, blur and re-upload chains (`python -m eval.run`), and against **real Stable Diffusion img2img edits** (`scripts/edit_check.py`). | `eval/harness.py`, `scripts/edit_check.py` |
+
+### Part 2: A scammer joins a video call with a cloned voice and a swapped face
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Call as Video call tab<br/>(Meet / Zoom web / WhatsApp web)
+    participant Ext as Synth-ID extension
+    participant Det as Local detector<br/>(python -m detect)
+    Call->>Ext: tab audio + video (captured locally)
+    loop every second
+        Ext->>Det: 16 kHz voice audio + face frames
+        Det->>Det: voice-clone model · face-swap model · fusion
+        Det-->>Ext: verdict, per-second timeline, face boxes, heatmap
+        Ext-->>Call: overlay: ✓ Likely real · ! Suspicious · ✕ Likely fake
+    end
+    Note over Ext,Det: Nothing is recorded or uploaded. Audio and frames live in RAM and are wiped when the call ends.
+```
+
+| What the scenario asks | What Synth-ID does | Code |
+|---|---|---|
+| *"during a live video call, a scammer uses a cloned voice and swapped face"* | Click the extension on the call tab. It streams the tab's audio and frames to a detector on `127.0.0.1` (web pages are refused). The **voice** branch scores every speech window with a cloned-voice classifier; the **face** branch finds and tracks up to four faces and scores each with a face-swap classifier. | `extension/`, `detect/audio.py`, `detect/video.py`, `detect/server.py` |
+| *"your browser tool flashes a clear alert within a second"* | A verdict arrives **every second**. The overlay badge turns **red: "✕ Likely fake"** and a screen-reader alert fires. By default two suspicious seconds in a row are needed so a single glitch does not alarm (about 2–3 s from the swap in our tests). Set `fusion.hold_ticks: 1` to alert on the first suspicious second. | `detect/fusion.py`, `detect/engine.py`, `extension/overlay.js` |
+| *"highlights the exact suspicious seconds"* | A per-second risk timeline of the last two minutes, plus a list of **suspicious moments as timestamps** (e.g. "Likely fake: 01:12 to 01:19"). It can be exported as a scores-only report. | `detect/fusion.py`, `extension/overlay.js` |
+| *"and face regions"* | Each face gets a coloured outline on the video, and a suspicious face also gets an **occlusion heatmap** of where it looks altered, also given in words ("most suspicious area: upper left"). | `detect/video.py`, `extension/overlay.js` |
+
+Every colour cue has a text equivalent, alerts are announced to screen readers, and the panel closes with Esc ([Section 6](#6-shield-studio--accessibility--efficiency)). Setup and model downloads: [detect/README.md](detect/README.md).
 
 ---
 
@@ -53,7 +116,7 @@ flowchart TB
         direction LR
         P1["Image Shielding<br/>(Synth-ID PGD + EoT)<br/>Status: Implemented"]
         P2["Compression Survival<br/>Benchmark Harness<br/>Status: Implemented"]
-        P3["Voice/Video Poisoning &<br/>Tamper-Proof Stamp<br/>Status: Roadmap"]
+        P3["Video & Voice Shielding +<br/>Owner-ID Stamp<br/>Status: Implemented"]
     end
 
     subgraph L2["Layer 2: Live Fake-Media Detector (Real-Time Call Defense)"]
@@ -68,7 +131,7 @@ flowchart TB
 
     style P1 fill:#1e40af,color:#fff,stroke:#1e3a8a
     style P2 fill:#1e40af,color:#fff,stroke:#1e3a8a
-    style P3 fill:#475569,color:#fff,stroke:#334155
+    style P3 fill:#1e40af,color:#fff,stroke:#1e3a8a
     style D1 fill:#1e40af,color:#fff,stroke:#1e3a8a
 ```
 
@@ -76,31 +139,24 @@ flowchart TB
 |---|---|---|
 | **Proactive Image Shield** | Poisons creator photos before posting so AI editors produce distorted junk, even after platform re-compression. | **Implemented** (`protect/`, `eval/`, `demo/app.py`) |
 | **Compression Survival Benchmark** | Proves the shield outperforms random noise after JPEG, WebP, rescaling, cropping, blur, and re-upload chains. | **Implemented** (`eval/`, `scripts/edit_check.py`) |
-| **Voice/Video Shield & Tamper-Proof Stamp** | Extends adversarial poisoning to 10-second voice clips, video frames, and cryptographic provenance stamps. | **Roadmap** |
+| **Video & Voice Shield + Owner-ID Stamp** | Video: PGD on each GOP keyframe, reused across the GOP. Voice: PGD against a speaker encoder in the 1-4 kHz band (optional, needs `speechbrain`). Every photo, video and audio file carries a keyed, error-corrected owner ID; video binds frame and audio marks so a face or voice swap shows as a mismatch. Each protection is logged in an AES-256-GCM vault. | **Implemented** (`synthid/disrupt.py`, `synthid/wm_image.py`, `synthid/wm_audio.py`, `synthid/vault.py`) |
 | **Live Call Deepfake Detector** | Chrome extension + local service that scores face and voice every second during browser calls, alerts green/amber/red, and highlights suspicious timestamps and face regions. Nothing is recorded. | **Implemented (MVP)** (`detect/`, `extension/`; see [detect/README.md](detect/README.md)) |
 
 ---
 
 ## 2. Evaluation Evidence
 
-Every claim below points at the file or CI job that proves it. CI (`.github/workflows/ci.yml`) runs lint, security and tests on every push.
+Every claim below points at the file or CI job that proves it. CI (`.github/workflows/ci.yml`) runs lint, types, security, web and Python tests on every push; `.github/workflows/codeql.yml` adds CodeQL.
 
 | Area | Impact | What is in place | Evidence |
 |---|---|---|---|
 | **Problem Statement Alignment** | High | Both halves of the deepfake-shield problem are working code: **protect before posting** (owner-ID watermark + compression-surviving adversarial perturbation for photos and video, audio watermark) and **detect during a call** (Chrome extension + local service, per-second face and voice verdicts, suspicious regions and timestamps). | `synthid/pipeline.py`, `protect/attack.py`, `detect/`, `extension/`, [Section 1](#1-problem-statement-alignment--dual-defense-scope) |
-| **Code Quality** | High | Layered packages with documented import rules ([ARCHITECTURE.md](ARCHITECTURE.md)). **ruff** with pycodestyle, pyflakes, bugbear, security, **complexity ≤ 10** and **docstrings on every public function and class**, **zero findings**, enforced in CI. **Architecture tests** fail the build if a package imports across layers, a module passes 450 lines, or a model download is unpinned. Config-driven experiments (`configs/`), typed dataclass settings, small pure modules for security checks (`detect/guard.py`). | `pyproject.toml`, `tests/test_architecture.py`, `.github/workflows/ci.yml`, [CONTRIBUTING.md](CONTRIBUTING.md) |
-| **Security** | Medium | Local-only processing. The detector refuses web-page origins at the WebSocket handshake, caps and validates every message, limits sessions and sends security headers. **Every model download is pinned to a commit and loaded from safetensors.** AES-256-GCM vault with HKDF keys. Strict CSP on the offline web tool (`connect-src 'none'`). **bandit**: no medium or high findings; **pip-audit** in CI. | [SECURITY.md](SECURITY.md) (threat → mitigation → test), `detect/guard.py`, `protect/hub.py`, `synthid/vault.py`, `tests/test_guard.py` |
+| **Code Quality** | High | Layered packages with documented import rules ([ARCHITECTURE.md](ARCHITECTURE.md)). **ruff** with pycodestyle, pyflakes, bugbear, security, annotations, pytest style, **complexity ≤ 10**, **≤ 12 branches / 50 statements / 8 arguments** and **docstrings on every public module, class, method and function**: zero findings. **mypy** with `disallow_untyped_defs`: zero errors. **ESLint** on the Chrome extension. All enforced in CI. **Architecture tests** fail the build if a package imports across layers, a module passes 450 lines, or a model download is unpinned. Config-driven experiments (`configs/`), typed dataclass settings, small pure modules for security checks (`detect/guard.py`). | `pyproject.toml`, `eslint.config.mjs`, `tests/test_architecture.py`, `.github/workflows/ci.yml`, [CONTRIBUTING.md](CONTRIBUTING.md) |
+| **Security** | Medium | Local-only processing. The detector refuses web-page origins at the WebSocket handshake, caps and validates every message, limits sessions and sends security headers. **Every model download is pinned to a commit and loaded from safetensors.** AES-256-GCM vault with HKDF keys. The offline web tool's CSP allows **only its own script and stylesheet, pinned by SHA-256** (no `unsafe-inline`), and `connect-src 'none'`. **bandit** (no medium or high findings), **pip-audit** and **npm audit** block CI; **CodeQL** (Python, JavaScript, Actions) runs on every push and weekly; every GitHub Action is **pinned to a commit SHA** and kept current by **Dependabot**. | [SECURITY.md](SECURITY.md) (threat → mitigation → test), `detect/guard.py`, `protect/hub.py`, `synthid/vault.py`, `scripts/csp_hashes.py`, `.github/` |
 | **Efficiency** | Medium | PGD runs at ≤ 512 px and δ is upscaled to the full-resolution original (4K stays sharp, VRAM stays flat). Tiled PGD for large images; video PGD once per GOP keyframe and reused across the GOP; detector heatmaps on a worker thread so the 1 s verdict never waits. | `synthid/disrupt.py`, `synthid/pipeline.py`, `detect/engine.py`, [Section 10](#10-setup--hardware-benchmarks) |
-| **Testing** | Low | **140+ offline pytest tests** (stub and toy models, no downloads): L∞ bounds, codec-vs-libjpeg accuracy, gradients, watermark survival under JPEG, resize, crop and re-upload, vault encryption, detector fusion, WebSocket round trip, and **fuzzed input checks**. Survival benchmark against a random-noise baseline; SD 1.5 img2img ground truth. | `tests/`, `python -m eval.run`, `scripts/edit_check.py` |
+| **Testing** | Low | **200+ offline pytest tests** (stub, toy and fake Hugging Face / ONNX models, no downloads), **91% line coverage with an 88% floor enforced in CI**: L∞ bounds, codec-vs-libjpeg accuracy, gradients, watermark survival under JPEG, resize, crop and re-upload, vault encryption, detector fusion, WebSocket round trip, **fuzzed input checks**, model loaders always passing pinned revisions, and a **bit-exact Python ↔ browser watermark parity test**. **Node tests** (jsdom) for the live-call overlay's text alternatives, live regions and keyboard close. Survival benchmark against a random-noise baseline; SD 1.5 img2img ground truth. | `tests/`, `tests/js/`, `tests/test_web_parity.py`, `python -m eval.run`, `scripts/edit_check.py` |
 | **Accessibility** | Low | No-code Gradio UI with plain-language tabs and presets; the live overlay supports screen readers, keyboard (Alt+Shift+S), colour **and** text status, and `prefers-reduced-motion`. The offline web tool has `lang`, labelled inputs, an ARIA progress bar and live status region, and visible focus rings. | `demo/app.py`, `extension/overlay.js`, `extension/overlay.css`, `web/protect.html` |
 
----|---|---|
-| **Problem Statement Alignment** | **High Impact** | Directly delivers the proactive "Shield before posting" defense against AI photo editing and cloning, engineered to survive social-media JPEG/resize pipelines, with a clear architectural path to audio/video and live detection. |
-| **Code Quality** | **High Impact** | Strict modular separation (`protect/`, `eval/`, `demo/`, `scripts/`, `configs/`, `tests/`), locked tensor interfaces, config-driven experiments (`YAML`/`JSON`), and graceful fallback logic (`identity_codec`). |
-| **Testing** | **High Impact** | Offline `pytest` unit suite using mock/toy encoders (zero downloads), automated survival benchmark (`eval.run`) against a random-noise baseline, and Stable Diffusion 1.5 `img2img` ground-truth verification (`edit_check.py`). |
-| **Efficiency** | **Medium Impact** | Optimizes perturbations at working resolution ($\le 512\text{ px}$) and bicubically transfers them to full-resolution originals (1080p/4K), keeping GPU runtime to ~15–60s on an RTX 5050 without sacrificing photo sharpness. |
-| **Security** | **Medium Impact** | 100% local execution (user photos never leave the device), strictly clamped $L_\infty$ pixel budgets, defensive-only design, and transparent disclosure of visibility/strength trade-offs. |
-| **Accessibility** | **Low Impact** | No-code **Shield Studio** (Gradio) with two plain-language presets (**Invisible** vs. **Maximum**), automatic EXIF rotation handling, live iteration progress bar, and one-click lossless PNG download. |
 
 ---
 
@@ -177,7 +233,7 @@ protect/   PGD shield engine (SD 1.5 VAE encoder, encoder ensemble, junk targets
 detect/    Live fake-media detector: local WebSocket service, input guard, face + voice models, fusion
 extension/ Chrome extension: captures the call tab, shows the live overlay
 eval/      Differentiable JPEG codec_layer + EoT augmentations, evaluation harness, plots
-demo/      Shield Studio (Gradio): Photo / Video / Verify tabs -> Protect -> download
+demo/      Shield Studio (Gradio): Photo / Video / Voice / Verify tabs -> Protect -> download
 scripts/   run_protect.py (batch shield + metrics), edit_check.py (SD img2img ground truth)
 configs/   default.yaml (shared eval config), baseline.json + codec_eot.json (ProtectConfig)
 tests/     pytest suite for all modules (mock/toy encoders, zero downloads required)
@@ -247,7 +303,8 @@ Real creators upload high-resolution photos, not $512\text{ px}$ thumbnails. **S
 
 - **Resolution-Decoupled Efficiency:** Optimizes $\delta$ at the working resolution used by generative editors ($\le 512\text{ px}$), then bicubically upscales and clamps $\delta$ onto the full-resolution original—minimizing VRAM usage and compute time while preserving 1080p/4K sharpness.
 - **Video:** the Video tab runs the same resolution-decoupled PGD on each GOP keyframe (512 px short side, preset `video`, 30 iters), projected to luma and reused across the GOP, plus the owner-ID watermark in frames and audio. A 30 s 1080p clip takes ~3 min on an RTX 5050; phone rotation is applied so output is upright. Settings: `video_pgd_preset`, `video_pgd_side` in `configs/default.yaml`.
-- **Verify tab:** reads the owner ID from any photo, video or audio file and flags face/voice swaps (frame and audio marks that disagree).
+- **Voice tab:** upload or record a voice clip; it gets the owner-ID stamp and, with `speechbrain` installed, the anti-cloning layer. The status line says which ran.
+- **Verify tab:** reads the owner ID from any photo, video or audio file, says whether it is the exact protected file or a changed copy, and flags face/voice swaps (frame and audio marks that disagree).
 - **Accessible Design:** Two plain-language presets (**Invisible** vs. **Maximum**), automatic EXIF orientation correction, live progress bar updates per iteration, and one-click lossless PNG download.
 
 ```mermaid
@@ -382,13 +439,16 @@ Model weights download automatically from Hugging Face on first use: SD 1.5 VAE 
 ## 11. Commands
 
 ```bash
-# Shield Studio: Photo / Video / Verify tabs -> http://127.0.0.1:7860
+# Shield Studio: Photo / Video / Voice / Verify tabs -> http://127.0.0.1:7860
 python demo/app.py [--port 7860] [--share]
 
-# Quality gate (same as CI): lint, security, tests
+# Quality gate (same as CI): lint, types, security, tests
 ruff check .
+mypy                              # settings in pyproject.toml
 bandit -c pyproject.toml -r protect eval synthid detect demo scripts --severity-level medium
-python -m pytest --cov            # fast, offline, no model downloads
+python scripts/csp_hashes.py --check
+python -m pytest --cov            # fast, offline, no model downloads; fails under 88% coverage
+npm ci && npm run lint && npm test   # extension lint + overlay and web-watermark tests (Node 20+)
 
 # Batch protect a folder of images + log eps vs. disruption vs. visibility (outputs in runs/)
 python scripts/run_protect.py --input data/images --out runs/baseline --config configs/baseline.json --codec identity --eps 4 8 12
@@ -426,8 +486,8 @@ python -m pytest tests/test_detect.py -q                      # detector tests (
 
 ### Roadmap (Full Dual-Defense Platform)
 
-- **Tamper-Proof Provenance Stamp:** Embed an invisible cryptographic watermark alongside the adversarial perturbation to verify authentic creator media.
-- **Voice & Video Shielding:** Extend EoT-based adversarial poisoning to 10-second voice clips (disrupting zero-shot voice cloners) and video frames.
+- **Signed Provenance:** The owner-ID stamp is a keyed 32-bit ID checked against the local vault. Next: a public-key signature over the file hash (C2PA-style manifest) so anyone can verify authorship without the vault key.
+- **Voice Shield Evidence:** Voice disruption is implemented (`synthid/disrupt.py`); next is measuring it against current zero-shot voice cloners, the way `scripts/edit_check.py` does for SD img2img.
 - **Live Detector Hardening:** The MVP (`detect/`, `extension/`) alerts within ~2-3 s of a face swap in tests. Next: fine-tune both models on call-compressed audio/video, a stronger face detector than Haar, a faster first-stage voice model, and verify the cloned-voice branch end to end.
 
 Further documentation: [ARCHITECTURE.md](ARCHITECTURE.md) | [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [protect/README.md](protect/README.md) | [eval/README.md](eval/README.md) | [detect/README.md](detect/README.md)

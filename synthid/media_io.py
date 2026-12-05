@@ -8,14 +8,16 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageOps
 
-def _find_tool(name: str) -> Optional[str]:
+
+def _find_tool(name: str) -> str | None:
     """ffmpeg/ffprobe on PATH, else a winget install (shells opened before the install lack the PATH entry)."""
     found = shutil.which(name)
     if found:
@@ -36,15 +38,15 @@ def have_ffmpeg() -> bool:
     return _find_tool("ffmpeg") is not None and _find_tool("ffprobe") is not None
 
 
-def run(cmd: List[str], input: Optional[bytes] = None) -> bytes:
+def run(cmd: list[str], input: bytes | None = None) -> bytes:
     """Run a command and return stdout; raise with the tail of stderr on failure."""
-    p = subprocess.run(cmd, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.run(cmd, input=input, capture_output=True)
     if p.returncode != 0:
         raise RuntimeError(f"{Path(cmd[0]).name} failed ({p.returncode}): {p.stderr.decode(errors='replace')[-800:]}")
     return p.stdout
 
 
-def probe(path) -> Dict:
+def probe(path: str | Path) -> dict:
     """Return ffprobe's JSON description of a media file."""
     out = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)])
     return json.loads(out)
@@ -56,30 +58,30 @@ def probe(path) -> Dict:
 class ImageInfo:
     """Source image facts kept for re-encoding: format, size, JPEG tables, subsampling, ICC."""
     format: str                       # "JPEG", "PNG", "WEBP", ...
-    size: Tuple[int, int]
-    qtables: Optional[Dict] = None    # JPEG quantisation tables of the source
-    subsampling: Optional[int] = None
-    icc: Optional[bytes] = None
+    size: tuple[int, int]
+    qtables: dict | None = None    # JPEG quantisation tables of the source
+    subsampling: int | None = None
+    icc: bytes | None = None
 
 
-def read_image(path) -> Tuple[np.ndarray, ImageInfo]:
+def read_image(path: str | Path) -> tuple[np.ndarray, ImageInfo]:
     """Read an image as RGB uint8 plus the facts needed to re-encode it faithfully."""
     with Image.open(path) as im:
         fmt = im.format or "PNG"
         info = ImageInfo(fmt, im.size, icc=im.info.get("icc_profile"))
         if fmt == "JPEG":
             info.qtables = getattr(im, "quantization", None)
+            from PIL import JpegImagePlugin
             try:
-                from PIL import JpegImagePlugin
                 info.subsampling = JpegImagePlugin.get_sampling(im)
-            except Exception:
+            except (AttributeError, IndexError, KeyError, ValueError):   # unusual layout: let Pillow pick
                 info.subsampling = None
-        im = ImageOps.exif_transpose(im)
-        rgb = np.asarray(im.convert("RGB"), dtype=np.uint8).copy()
+        upright = ImageOps.exif_transpose(im)
+        rgb = np.asarray(upright.convert("RGB"), dtype=np.uint8).copy()
     return rgb, info
 
 
-def encode_image(rgb: np.ndarray, info: ImageInfo, fmt: Optional[str] = None, quality: Optional[int] = None) -> bytes:
+def encode_image(rgb: np.ndarray, info: ImageInfo, fmt: str | None = None, quality: int | None = None) -> bytes:
     """Codec-aware output: a JPEG source is re-encoded with *its own* quantisation tables and
     chroma subsampling, so the protected file is quantised on the same grid as the original
     (no double-quantisation drift, file size stays within a few percent). Lossless sources
@@ -87,7 +89,7 @@ def encode_image(rgb: np.ndarray, info: ImageInfo, fmt: Optional[str] = None, qu
     fmt = (fmt or info.format or "PNG").upper()
     im = Image.fromarray(rgb)
     buf = io.BytesIO()
-    kw = {"icc_profile": info.icc} if info.icc else {}
+    kw: dict[str, Any] = {"icc_profile": info.icc} if info.icc else {}
     if fmt in ("JPEG", "JPG", "MPO"):
         if quality is None and info.qtables:
             kw.update(qtables=info.qtables)
@@ -107,7 +109,7 @@ def encode_image(rgb: np.ndarray, info: ImageInfo, fmt: Optional[str] = None, qu
 
 # ----------------------------------------------------------------------------- audio
 
-def audio_params(meta: Dict) -> Optional[Dict]:
+def audio_params(meta: dict) -> dict | None:
     """Sample rate, channels and codec of the first audio stream, or ``None``."""
     for s in meta.get("streams", []):
         if s.get("codec_type") == "audio":
@@ -116,7 +118,7 @@ def audio_params(meta: Dict) -> Optional[Dict]:
     return None
 
 
-def read_audio(path, sr: Optional[int] = None, mono: bool = False) -> Tuple[np.ndarray, int]:
+def read_audio(path: str | Path, sr: int | None = None, mono: bool = False) -> tuple[np.ndarray, int]:
     """Decode the first audio stream to float32 (n, channels). ``sr`` resamples (ffmpeg soxr)."""
     meta = probe(path)
     p = audio_params(meta)
@@ -137,7 +139,7 @@ AUDIO_CODECS = {  # container -> (ffmpeg encoder, default bitrate or None for lo
 }
 
 
-def write_audio(path, x: np.ndarray, sr: int, codec: Optional[str] = None, bit_rate: int = 0) -> None:
+def write_audio(path: str | Path, x: np.ndarray, sr: int, codec: str | None = None, bit_rate: int = 0) -> None:
     """Encode float32 (n, ch) to ``path``; format from the extension, bitrate matched to the
     source when given (never above the source, so the file does not grow)."""
     ext = Path(path).suffix.lower()
@@ -162,12 +164,12 @@ class VideoInfo:
     height: int
     fps: float
     fps_str: str
-    n_frames: Optional[int]
+    n_frames: int | None
     has_audio: bool
-    audio: Optional[Dict] = None
+    audio: dict | None = None
     codec: str = "h264"
     bit_rate: int = 0
-    meta: Dict = field(default_factory=dict)
+    meta: dict = field(default_factory=dict)
     rotation: int = 0                  # display rotation of the source; width/height are already upright
 
     def total_frames(self) -> int:
@@ -178,7 +180,7 @@ class VideoInfo:
         return max(1, round(dur * self.fps))
 
 
-def stream_rotation(v: Dict) -> int:
+def stream_rotation(v: dict) -> int:
     """Display rotation in degrees (0/90/180/270) from a stream's Display Matrix or legacy rotate tag."""
     rot = 0
     for sd in v.get("side_data_list", []) or []:
@@ -193,7 +195,7 @@ def stream_rotation(v: Dict) -> int:
         return 0
 
 
-def video_info(path) -> VideoInfo:
+def video_info(path: str | Path) -> VideoInfo:
     """Probe the first real video stream (attached cover art is skipped)."""
     meta = probe(path)
     v = next(s for s in meta["streams"] if s.get("codec_type") == "video"
@@ -213,7 +215,7 @@ PIPE_BYTES = 16 << 20   # raw-frame pipe buffer. subprocess's default Windows pi
                         # (2 min just to read 30 s of 1080p); a 16 MB pipe moves >1 GB/s
 
 
-def _pipe(size: int = PIPE_BYTES) -> Tuple[int, int]:
+def _pipe(size: int = PIPE_BYTES) -> tuple[int, int]:
     """(read_fd, write_fd) of an OS pipe with a large buffer on Windows; plain os.pipe elsewhere."""
     if os.name == "nt":
         import _winapi
@@ -223,7 +225,7 @@ def _pipe(size: int = PIPE_BYTES) -> Tuple[int, int]:
     return os.pipe()
 
 
-def _read_full(f, mv: memoryview) -> int:
+def _read_full(f: io.RawIOBase, mv: memoryview) -> int:
     got = 0
     while got < len(mv):
         k = f.readinto(mv[got:])
@@ -233,7 +235,7 @@ def _read_full(f, mv: memoryview) -> int:
     return got
 
 
-def iter_frames(path, info: VideoInfo, chunk: int) -> Iterator[np.ndarray]:
+def iter_frames(path: str | Path, info: VideoInfo, chunk: int) -> Iterator[np.ndarray]:
     """Yield (n<=chunk, H, W, 3) uint8 arrays: one GOP at a time, constant memory."""
     cmd = [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     rfd, wfd = _pipe()
@@ -255,7 +257,7 @@ def iter_frames(path, info: VideoInfo, chunk: int) -> Iterator[np.ndarray]:
         p.wait()
 
 
-def sample_frames(path, n: int = 24, max_side: int = 0) -> List[np.ndarray]:
+def sample_frames(path: str | Path, n: int = 24, max_side: int = 0) -> list[np.ndarray]:
     """Up to ``n`` evenly spaced frames (for detection)."""
     info = video_info(path)
     dur = float(info.meta.get("format", {}).get("duration") or 0) or (info.n_frames or 50) / info.fps
@@ -272,8 +274,8 @@ def sample_frames(path, n: int = 24, max_side: int = 0) -> List[np.ndarray]:
 class VideoWriter:
     """Raw RGB frames in, H.264/H.265 out, with a fixed GOP so we know which frames are I-frames."""
 
-    def __init__(self, path, info: VideoInfo, gop: int, crf: int = 18, preset: str = "medium",
-                 codec: str = "libx264", audio_path: Optional[str] = None, maxrate: Optional[int] = None):
+    def __init__(self, path: str | Path, info: VideoInfo, gop: int, crf: int = 18, preset: str = "medium",
+                 codec: str = "libx264", audio_path: str | None = None, maxrate: int | None = None) -> None:
         cmd = [FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{info.width}x{info.height}", "-r", info.fps_str, "-i", "-"]
         if audio_path:
@@ -300,12 +302,15 @@ class VideoWriter:
         self.stdin = os.fdopen(wfd, "wb", buffering=0)
 
     def write(self, frames: np.ndarray) -> None:
+        """Send (n, H, W, 3) uint8 frames to the encoder."""
         mv = memoryview(np.ascontiguousarray(frames, dtype=np.uint8)).cast("B")
         while len(mv):
             mv = mv[self.stdin.write(mv):]
 
     def close(self) -> None:
+        """Finish the stream and wait for ffmpeg; raises if encoding failed."""
         self.stdin.close()
+        assert self.p.stderr is not None   # opened with stderr=PIPE
         err = self.p.stderr.read().decode(errors="replace")
         self.p.stderr.close()
         if self.p.wait() != 0:

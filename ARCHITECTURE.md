@@ -8,13 +8,14 @@ Synth-ID has two defences that share nothing at runtime:
 ```mermaid
 flowchart TB
   subgraph Apps["Entry points"]
-    UI["demo/app.py<br/>Gradio: Photo · Video · Verify"]
+    UI["demo/app.py<br/>Gradio: Photo · Video · Voice · Verify"]
     CLI["python -m synthid<br/>protect · verify · key"]
     WEB["web/protect.html<br/>offline browser tool"]
     EXT["extension/<br/>Chrome MV3"]
   end
   subgraph Pipeline["synthid/: workflow"]
     R[router: sniff modality] --> P[pipeline: watermark, then PGD]
+    P --> VID[video: per-GOP PGD + audio mark]
     P --> WM[wm_image · wm_audio]
     P --> DS[disrupt: tiled PGD]
     P --> V[(vault: AES-GCM records)]

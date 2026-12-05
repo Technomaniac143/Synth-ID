@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 from math import gcd
-from typing import Dict
 
 import numpy as np
 from scipy import signal
@@ -115,7 +114,7 @@ def _whiten(y16: np.ndarray) -> np.ndarray:
     return r
 
 
-def detect(x: np.ndarray, sr: int, key: bytes) -> Dict:
+def detect(x: np.ndarray, sr: int, key: bytes) -> dict:
     """Look for the watermark in audio and decode the owner tag."""
     y = _to_mono16(x, sr)
     if len(y) < BLOCK:

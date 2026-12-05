@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = ROOT / "configs" / "default.yaml"
 
-DEFAULTS: Dict[str, Any] = {
+DEFAULTS: dict[str, Any] = {
     "seed": 0,
     "image_size": 512,
     "eps_255": 8,
@@ -43,7 +43,7 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load_config(path: Optional[str] = None) -> Dict[str, Any]:
+def load_config(path: str | None = None) -> dict[str, Any]:
     """Load the evaluation config (default configs/default.yaml) over the built-in defaults."""
     p = Path(path) if path else DEFAULT_CONFIG_PATH
     if not p.is_file():

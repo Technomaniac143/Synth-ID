@@ -23,12 +23,12 @@ from __future__ import annotations
 import math
 import os
 import secrets
-import tempfile
 import time
 import warnings
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -37,7 +37,10 @@ from .masks import LUMA, image_mask
 from .router import detect_modality
 from .vault import Vault, sha256_file
 
-Progress = Optional[Callable[[float, str], None]]   # progress(fraction 0..1, short text)
+if TYPE_CHECKING:
+    from .disrupt import ImageDisruptor, VoiceDisruptor
+
+Progress = Callable[[float, str], None] | None   # progress(fraction 0..1, short text)
 
 
 @dataclass
@@ -48,7 +51,7 @@ class Settings:
     disrupt: str = "auto"              # auto | on | off   (auto: images if torch, video if CUDA)
     preset: str = "pipeline"           # configs/protect/<preset>.json (fast | pipeline | ...)
     use_codec: bool = True             # eval/ codec layer in the PGD loop
-    ensemble: Optional[Any] = None     # encoders attacked jointly, e.g. "sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5"
+    ensemble: Any | None = None     # encoders attacked jointly, e.g. "sd_vae_ft_mse=1,sdxl_vae=1,clip_laion_b32=0.5"
                                        # (protect/ensemble.py REGISTRY); None = the single SD VAE
     tile: int = 512                    # PGD tile size (constant memory for large images)
     audio_wm_snr_db: float = -18.0     # audio mark level relative to the host, per band cell
@@ -59,33 +62,36 @@ class Settings:
                                        # spends fewest bits on texture, where the mask peaks
     video_crf: int = 18
     video_pgd_preset: str = "video"    # PGD preset for video keyframes (configs/protect/<preset>.json)
+    image_pgd_side: int = -1           # photos: PGD on a copy at this short side, then upsampled.
+                                       # -1 = auto (512 on CPU, full resolution on CUDA), 0 = full res
     video_pgd_side: int = 512          # PGD on keyframes downscaled to this short side, then upsampled
                                        # (0 = full resolution: ~12x slower at 1080p)
     video_preset: str = "medium"
     match_bitrate: bool = True         # cap video bitrate near the source (small file-size delta) ...
     video_size_allowance: float = 0.0  # ... at source bitrate * (1 + allowance) (a peak cap: average lands a bit above)...
     video_min_bpp: float = 0.03        # ... but never below this many bits/pixel/frame (survival first)
-    retention_days: Optional[float] = 365
+    retention_days: float | None = 365
     delete_original: bool = False
     self_verify: bool = True
-    device: Optional[str] = None
+    device: str | None = None
 
     @classmethod
-    def from_config(cls, cfg: Dict, **overrides) -> "Settings":
+    def from_config(cls, cfg: dict, **overrides: Any) -> Settings:
+        """Settings from the ``synthid:`` block of a config; non-None ``overrides`` win, unknown keys are ignored."""
         s = dict(cfg.get("synthid", {}) or {})
         s.update({k: v for k, v in overrides.items() if v is not None})
         known = set(cls.__dataclass_fields__)
         return cls(**{k: v for k, v in s.items() if k in known})
 
 
-def _load_cfg() -> Dict:
+def _load_cfg() -> dict:
     from .config import load
     return load()
 
 
 # ----------------------------------------------------------------------------- disruptor cache
 
-_DISRUPTORS: Dict = {}
+_DISRUPTORS: dict[tuple, Any] = {}
 
 
 def _want_disrupt(st: Settings, modality: str) -> bool:
@@ -102,7 +108,19 @@ def _want_disrupt(st: Settings, modality: str) -> bool:
     return modality == "image" or cuda_available()   # auto: per-GOP PGD on CPU is too slow
 
 
-def get_image_disruptor(st: Settings, cfg: Dict, protector=None):
+def _image_pgd_side(st: Settings) -> int:
+    """Short side for photo PGD: the setting, or in auto mode 512 on CPU and full resolution on CUDA.
+
+    Full-resolution PGD on CPU runs one 512 px tile per 0.25 MP (a 12 MP photo is ~48 tiles) and
+    takes tens of minutes; editors look at photos at <= 512-1024 px anyway."""
+    if st.image_pgd_side >= 0:
+        return st.image_pgd_side
+    from .disrupt import cuda_available
+
+    return 0 if cuda_available() else 512
+
+
+def get_image_disruptor(st: Settings, cfg: dict, protector: Callable | None = None) -> ImageDisruptor:
     """Return a cached image disruptor for these settings."""
     from .disrupt import ImageDisruptor, parse_ensemble
     ens = parse_ensemble(st.ensemble)
@@ -113,7 +131,7 @@ def get_image_disruptor(st: Settings, cfg: Dict, protector=None):
     return _DISRUPTORS[key]
 
 
-def _voice_disruptor(st: Settings):
+def _voice_disruptor(st: Settings) -> VoiceDisruptor | None:
     if st.voice_disrupt == "off":
         return None
     from .disrupt import torch_available, try_voice_disruptor
@@ -139,7 +157,10 @@ def ssim_luma(a: np.ndarray, b: np.ndarray) -> float:
     """SSIM on the luma channel of two 8-bit RGB images."""
     from scipy import ndimage
     x, y = a.astype(np.float64) @ LUMA, b.astype(np.float64) @ LUMA
-    f = lambda t: ndimage.gaussian_filter(t, 1.5)  # noqa: E731
+
+    def f(t: np.ndarray) -> np.ndarray:
+        return ndimage.gaussian_filter(t, 1.5)
+
     mx, my = f(x), f(y)
     vx, vy, cxy = f(x * x) - mx ** 2, f(y * y) - my ** 2, f(x * y) - mx * my
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
@@ -148,8 +169,8 @@ def ssim_luma(a: np.ndarray, b: np.ndarray) -> float:
 
 # ----------------------------------------------------------------------------- image
 
-def protect_image_array(rgb: np.ndarray, tag: int, key: bytes, st: Settings, disruptor=None,
-                        seed: int = 0) -> Dict:
+def protect_image_array(rgb: np.ndarray, tag: int, key: bytes, st: Settings, disruptor: ImageDisruptor | None = None,
+                        seed: int = 0) -> dict:
     """Core image protection on an (H, W, 3) uint8 array. Returns {"rgb": out, ...metrics}."""
     t0 = time.perf_counter()
     mask = image_mask(rgb)
@@ -158,7 +179,11 @@ def protect_image_array(rgb: np.ndarray, tag: int, key: bytes, st: Settings, dis
     eps_adv = max(0.0, math.floor(st.eps_255 - math.ceil(st.wm_strength_255)))
     adv = None
     if disruptor is not None and eps_adv > 0:
-        adv = disruptor.perturbation(x_wm, eps_adv, mask, seed)
+        side = _image_pgd_side(st)
+        if side > 0 and hasattr(disruptor, "perturbation_lowres"):  # stubs may offer only full res
+            adv = disruptor.perturbation_lowres(x_wm, eps_adv, mask, seed, side)
+        else:
+            adv = disruptor.perturbation(x_wm, eps_adv, mask, seed)
         out = np.clip(np.rint(x_wm.astype(np.float32) + adv), 0, 255)
     else:
         out = x_wm.astype(np.float32)
@@ -173,8 +198,8 @@ def protect_image_array(rgb: np.ndarray, tag: int, key: bytes, st: Settings, dis
             "seconds": round(time.perf_counter() - t0, 2)}
 
 
-def _protect_image(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int,
-                   progress: Progress = None) -> Dict:
+def _protect_image(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: dict, seed: int,
+                   progress: Progress = None) -> dict:
     rgb, info = media_io.read_image(src)
     dis = get_image_disruptor(st, cfg) if _want_disrupt(st, "image") else None
     if dis is not None and progress is not None:
@@ -195,7 +220,7 @@ def _protect_image(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg
 
 # ----------------------------------------------------------------------------- audio
 
-def _protect_audio_array(x: np.ndarray, sr: int, tag: int, key: bytes, st: Settings) -> Dict:
+def _protect_audio_array(x: np.ndarray, sr: int, tag: int, key: bytes, st: Settings) -> dict:
     """x: (n, ch) float32. Watermark + (optional) speaker-encoder disruption."""
     out = x.copy()
     disrupted = False
@@ -216,7 +241,7 @@ def _protect_audio_array(x: np.ndarray, sr: int, tag: int, key: bytes, st: Setti
             "watermark_snr_db_in_band": st.audio_wm_snr_db}
 
 
-def _protect_audio(src: Path, dst: Path, tag: int, key: bytes, st: Settings) -> Dict:
+def _protect_audio(src: Path, dst: Path, tag: int, key: bytes, st: Settings) -> dict:
     meta = media_io.probe(src)
     p = media_io.audio_params(meta)
     x, sr = media_io.read_audio(src)
@@ -225,84 +250,6 @@ def _protect_audio(src: Path, dst: Path, tag: int, key: bytes, st: Settings) -> 
     res.update({"sample_rate": sr, "channels": x.shape[1], "seconds": round(len(x) / sr, 2),
                 "bytes": dst.stat().st_size, "size_delta_pct": round(100.0 * (dst.stat().st_size / src.stat().st_size - 1), 2)})
     return res
-
-
-# ----------------------------------------------------------------------------- video
-
-def _protect_video(src: Path, dst: Path, tag: int, key: bytes, st: Settings, cfg: Dict, seed: int,
-                   progress: Progress = None) -> Dict:
-    from .disrupt import luma_only
-    report_progress = progress or (lambda f, t: None)
-    info = media_io.video_info(src)
-    gop = max(1, round(info.fps * st.gop_seconds))
-    total = info.total_frames()
-    dis = get_image_disruptor(replace(st, preset=st.video_pgd_preset), cfg) if _want_disrupt(st, "video") else None
-    eps_adv = max(0.0, math.floor(st.eps_255 - math.ceil(st.wm_strength_255)))
-    k = wm_image.embed_scale(info.height, info.width, video=True)
-    pattern = wm_image.tiled(wm_image.tile_pattern(key, tag, k), info.height, info.width)
-    report: Dict = {"width": info.width, "height": info.height, "fps": round(info.fps, 3), "gop": gop,
-                    "rotation": info.rotation, "wm_grid_scale": k,
-                    "disrupted": dis is not None, "frames": 0}
-    if dis is not None:
-        report["pgd"] = {"preset": st.video_pgd_preset, "short_side": st.video_pgd_side or None}
-    with tempfile.TemporaryDirectory(prefix="synthid_") as tmp:
-        audio_path = None
-        if info.has_audio:
-            report_progress(0.0, "Watermarking audio…")
-            x, sr = media_io.read_audio(src)
-            ares = _protect_audio_array(x, sr, tag, key, st)          # cross-modal binding
-            ext = ".opus" if dst.suffix.lower() == ".webm" else ".m4a"
-            audio_path = os.path.join(tmp, "audio" + ext)
-            media_io.write_audio(audio_path, ares.pop("audio"), sr, bit_rate=info.audio.get("bit_rate", 0))
-            report["audio"] = ares
-        codec = "libx265" if info.codec in ("hevc", "h265") else "libx264"
-        maxrate = None
-        if st.match_bitrate and info.bit_rate:
-            floor = st.video_min_bpp * info.width * info.height * info.fps
-            maxrate = int(max(info.bit_rate * (1 + st.video_size_allowance), floor))
-            report["bitrate_cap_kbps"] = round(maxrate / 1000)
-            report["bitrate_floor_applied"] = maxrate > info.bit_rate * (1 + st.video_size_allowance)
-        w = media_io.VideoWriter(dst, info, gop, st.video_crf, st.video_preset, codec, audio_path, maxrate)
-        psnrs: List[float] = []
-        try:
-            for g_i, frames in enumerate(media_io.iter_frames(src, info, gop)):
-                key_frame = frames[0]
-                mask = image_mask(key_frame, floor=st.video_mask_floor)  # one mask per GOP: no flicker
-                wm = st.wm_strength_255 * mask * pattern
-                adv = np.zeros((info.height, info.width, 3), np.float32)
-                if dis is not None and eps_adv > 0:
-                    kf_wm = np.clip(np.rint(key_frame + wm[..., None]), 0, 255).astype(np.uint8)
-                    if st.video_pgd_side:
-                        adv = luma_only(dis.perturbation_lowres(kf_wm, eps_adv, mask, seed + g_i, st.video_pgd_side))
-                    else:
-                        adv = luma_only(dis.perturbation(kf_wm, eps_adv, mask, seed + g_i))
-                # The same delta goes on every frame of the GOP, strongest on the I-frame. Frames are
-                # integers, so rint(f + d) == f + rint(d): one int16 delta per weight, then one add.
-                delta = wm[..., None] + adv
-                dq_i = np.rint(np.clip(delta, -st.eps_255, st.eps_255)).astype(np.int16)
-                dq_p = np.rint(np.clip(0.85 * delta, -st.eps_255, st.eps_255)).astype(np.int16)
-                out = np.empty_like(frames)
-                for a in range(0, len(frames), 8):                   # 8-frame slabs bound the int16 copy
-                    b = min(a + 8, len(frames))
-                    slab = frames[a:b].astype(np.int16)
-                    slab[1 if a == 0 else 0:] += dq_p
-                    if a == 0:
-                        slab[0] += dq_i
-                    np.clip(slab, 0, 255, out=slab)
-                    out[a:b] = slab
-                if g_i < 4:
-                    psnrs.append(psnr(frames[0], out[0]))
-                w.write(out)
-                report["frames"] += len(frames)
-                done = min(report["frames"], total)
-                report_progress(0.95 * done / total, f"Protecting… frame {done}/{total}")
-        finally:
-            report_progress(0.96, "Encoding…")
-            w.close()
-    report["psnr_db_keyframes"] = round(float(np.mean(psnrs)), 2) if psnrs else None
-    report["bytes"] = dst.stat().st_size
-    report["size_delta_pct_vs_source"] = round(100.0 * (dst.stat().st_size / src.stat().st_size - 1), 2)
-    return report
 
 
 # ----------------------------------------------------------------------------- public API
@@ -319,8 +266,8 @@ def default_output(src: Path, modality: str) -> Path:
     return src.with_name(f"{src.stem}.protected{ext}")
 
 
-def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
-                 vault: Optional[Vault] = None, cfg: Optional[Dict] = None, progress: Progress = None) -> Dict:
+def protect_file(src: str | Path, owner: str, out: str | Path | None = None, settings: Settings | None = None,
+                 vault: Vault | None = None, cfg: dict | None = None, progress: Progress = None) -> dict:
     """Protect one file. ``progress(fraction, text)``, if given, is called as the work advances."""
     cfg = cfg if cfg is not None else _load_cfg()
     st = settings or Settings.from_config(cfg)
@@ -340,7 +287,8 @@ def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
         elif modality == "audio":
             rep = _protect_audio(src, tmp_dst, tag, key, st)
         else:
-            rep = _protect_video(src, tmp_dst, tag, key, st, cfg, seed, progress)
+            from .video import protect_video  # imports this module, so loaded on first use
+            rep = protect_video(src, tmp_dst, tag, key, st, cfg, seed, progress)
         os.replace(tmp_dst, dst)
     finally:
         if tmp_dst.exists():
@@ -366,13 +314,13 @@ def protect_file(src, owner: str, out=None, settings: Optional[Settings] = None,
 SCHEMES = ("python", "browser", "browser-demo")
 
 
-def frame_keys(vault: Vault) -> List:
+def frame_keys(vault: Vault) -> list:
     """Keys tried on images and video frames, in order: the vault key (Python pipeline), the same
     key as the browser page uses it (``python -m synthid key``), and the page's public demo key."""
     return [vault.wm_key, wm_image.WebKey(vault.wm_key.hex()), wm_image.DEMO_WEB_KEY]
 
 
-def _attribute(res: Dict, vault: Vault, path: Path) -> Dict:
+def _attribute(res: dict, vault: Vault, path: Path) -> dict:
     """Map a recovered owner tag to owner names and records, according to the scheme that found it."""
     tag, scheme = res.get("owner_tag"), res.get("scheme", "python")
     if tag is None:
@@ -399,7 +347,7 @@ def _attribute(res: Dict, vault: Vault, path: Path) -> Dict:
     return res
 
 
-def verify_file(path, vault: Optional[Vault] = None, cfg: Optional[Dict] = None) -> Dict:
+def verify_file(path: str | Path, vault: Vault | None = None, cfg: dict | None = None) -> dict:
     """Find the owner ID in a photo, video or audio file and check frame/audio binding."""
     vault = vault or Vault()
     path = Path(path)

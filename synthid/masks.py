@@ -39,7 +39,7 @@ def image_mask(rgb: np.ndarray, floor: float = 0.35, sigma: float = 3.0) -> np.n
 
 
 def audio_envelope(x: np.ndarray, n_fft: int = 512, hop: int = 128, t_smooth: int = 5,
-                   f_smooth: int = 5):
+                   f_smooth: int = 5) -> tuple[np.ndarray, np.ndarray]:
     """Smoothed STFT magnitude of a mono signal. Returns (stft, envelope) with matching shapes."""
     _, _, z = signal.stft(x, nperseg=n_fft, noverlap=n_fft - hop, boundary="even", padded=True)
     env = ndimage.uniform_filter(np.abs(z), size=(f_smooth, t_smooth), mode="nearest")

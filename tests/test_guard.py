@@ -102,7 +102,8 @@ def client():
 
 def test_health_sends_security_headers(client):
     r = client.get("/health")
-    assert r.status_code == 200 and r.json()["stores_media"] is False
+    assert r.status_code == 200
+    assert r.json()["stores_media"] is False
     for name, value in SECURITY_HEADERS.items():
         assert r.headers[name] == value
 

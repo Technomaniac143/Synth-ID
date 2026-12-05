@@ -16,54 +16,69 @@ import argparse
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import gradio as gr  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import torch  # noqa: E402
-from PIL import Image  # noqa: E402
+import gradio as gr
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
 
-from eval import bind_protect, evaluate, fake_protect, load_config  # noqa: E402
-from eval._ops import default_device  # noqa: E402
-from eval.metrics import linf_255, psnr, rms_255, ssim  # noqa: E402
-from eval.plots import plot_survival  # noqa: E402
-from eval.transforms import default_suite, encode, pil_to_tensor, to_pil  # noqa: E402
-from synthid import Settings, Vault, protect_file, protect_image_array, verify_file  # noqa: E402
-from synthid import wm_image  # noqa: E402
-from synthid.pipeline import get_image_disruptor  # noqa: E402
+from eval import bind_protect, evaluate, fake_protect, load_config
+from eval._ops import default_device
+from eval.metrics import linf_255, psnr, rms_255, ssim
+from eval.plots import plot_survival
+from eval.transforms import default_suite, encode, pil_to_tensor, to_pil
+from synthid import (
+    Settings,
+    Vault,
+    protect_file,
+    protect_image_array,
+    verify_file,
+    wm_image,
+)
+from synthid.pipeline import get_image_disruptor
 
 CFG = load_config()
+_WORK = tempfile.TemporaryDirectory(prefix="synthid_lab_")
+"""Every protected output lives under this folder; it is deleted when the app exits."""
 DEVICE = default_device()
 MAX_SIDE = 512
 STUB = "Random-noise stub (baseline)"
 
 
-def _load_protectors():
+ProtectFn = Callable[..., torch.Tensor]
+State = dict[str, Any] | None
+"""Exact 8-bit original and protected images kept between steps: ``{x, xa, eps}``."""
+
+
+def _load_protectors() -> tuple[dict[str, ProtectFn], str]:
     try:
         from protect import protect as impl  # the real PGD engine
         return {"PGD protect()": impl, STUB: fake_protect}, ""
-    except Exception as e:  # not written yet, or failing to import
+    except ImportError as e:  # torch / diffusers missing
         return {STUB: fake_protect}, f"`protect()` is not importable ({type(e).__name__}); using the stub."
 
 
 PROTECTORS, PROTECT_NOTE = _load_protectors()
 ATTACKS = {t.name: t for t in default_suite(**CFG["eval"])}
-_MODELS: dict = {}
+_MODELS: dict[str, Any] = {}
 
 
-def _vae():
+def _vae() -> Callable[[torch.Tensor], torch.Tensor]:
     if "vae" not in _MODELS:
         from eval.models import VAEEncoder
         _MODELS["vae"] = VAEEncoder(CFG["models"]["vae"], CFG["models"].get("vae_subfolder"), device=DEVICE)
     return _MODELS["vae"]
 
 
-def _sd():
+def _sd() -> Callable[..., torch.Tensor]:
     if "sd" not in _MODELS:
         from eval.models import Img2Img
         _MODELS["sd"] = Img2Img(CFG["models"]["sd"], device=DEVICE)
@@ -89,18 +104,21 @@ def _u8(t: torch.Tensor) -> np.ndarray:
     return (t.clamp(0, 1) * 255).round().to(torch.uint8).permute(1, 2, 0).numpy()
 
 
-def _unpack(state):
+def _from_u8(a: np.ndarray) -> torch.Tensor:
+    return torch.from_numpy(np.array(a, dtype=np.uint8)).permute(2, 0, 1).float() / 255
+
+
+def _unpack(state: State) -> tuple[torch.Tensor, torch.Tensor, float]:
     if not state:
         raise gr.Error("Protect an image first.")
-    f = lambda a: torch.from_numpy(np.array(a, dtype=np.uint8)).permute(2, 0, 1).float() / 255  # noqa: E731
-    return f(state["x"]), f(state["xa"]), float(state["eps"])
+    return _from_u8(state["x"]), _from_u8(state["xa"]), float(state["eps"])
 
 
-def _df(rows):
+def _df(rows: list[tuple[str, str]]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["metric", "value"])
 
 
-def _size_pct(x, xa, fmt, q=None):
+def _size_pct(x: torch.Tensor, xa: torch.Tensor, fmt: str, q: int | None = None) -> str:
     s0, s1 = len(encode(x, fmt, q)), len(encode(xa, fmt, q))
     return f"{100 * (s1 - s0) / s0:+.2f}%  ({s0 / 1024:.1f} -> {s1 / 1024:.1f} KiB)"
 
@@ -111,7 +129,8 @@ def _vault() -> Vault:
     return _MODELS["vault"]
 
 
-def do_protect(img, eps_255, method, use_codec, owner="demo", wm_strength=3.0, preset="fast"):
+def do_protect(img: Image.Image | None, eps_255: float, method: str, use_codec: bool, owner: str = "demo",
+               wm_strength: float = 3.0, preset: str = "fast") -> tuple[Image.Image, Image.Image, pd.DataFrame, str, State]:
     """Protect an uploaded image with the chosen method and return previews, metrics and state."""
     if img is None:
         raise gr.Error("Upload an image first.")
@@ -141,25 +160,25 @@ def do_protect(img, eps_255, method, use_codec, owner="demo", wm_strength=3.0, p
         ("owner ID recovered", f"{det['detected']} (sync z {det['sync_z']}, BER {det['bit_error_rate']})"),
         ("protect time (s)", f"{elapsed:.2f}"),
     ]
-    path = Path(tempfile.mkdtemp(prefix="protected_")) / "protected.png"
+    path = Path(tempfile.mkdtemp(dir=_WORK.name)) / "protected.png"
     to_pil(xa).save(path)
     state = {"x": _u8(x), "xa": _u8(xa), "eps": eps}
     return to_pil(xa), delta_vis, _df(rows), str(path), state
 
 
-def do_protect_file(file, owner, eps_255, wm_strength, disrupt):
+def do_protect_file(file: Any, owner: str, eps_255: float, wm_strength: float, disrupt: str) -> tuple[str, dict[str, Any]]:
     """Run the full pipeline on an uploaded file and return the protected file and report."""
     if file is None:
         raise gr.Error("Upload a file first.")
     src = Path(file if isinstance(file, str) else file.name)
-    out_dir = Path(tempfile.mkdtemp(prefix="synthid_"))
+    out_dir = Path(tempfile.mkdtemp(dir=_WORK.name))
     st = Settings.from_config(CFG, eps_255=float(eps_255), wm_strength_255=float(wm_strength),
                               disrupt=disrupt, device=str(DEVICE))
     rep = protect_file(src, owner or "demo", out_dir / f"{src.stem}.protected{src.suffix}", st, _vault(), CFG)
     return rep["output"], rep
 
 
-def do_verify(file):
+def do_verify(file: Any) -> dict[str, Any]:
     """Read the owner ID and binding report from an uploaded file."""
     if file is None:
         raise gr.Error("Upload a file first.")
@@ -171,7 +190,7 @@ def _vae_dist(a: torch.Tensor, b: torch.Tensor) -> float:
     return (e[1] - e[0]).pow(2).mean().sqrt().item()
 
 
-def do_attack(state, attack_name, use_vae):
+def do_attack(state: State, attack_name: str, use_vae: bool) -> tuple[Image.Image, Image.Image, pd.DataFrame]:
     """Apply one real-world attack to the original and protected image and compare residuals."""
     x, xa, _ = _unpack(state)
     tc, ta = ATTACKS[attack_name](x), ATTACKS[attack_name](xa)
@@ -187,7 +206,7 @@ def do_attack(state, attack_name, use_vae):
     return to_pil(tc), to_pil(ta), _df(rows)
 
 
-def do_survival(state, use_vae):
+def do_survival(state: State, use_vae: bool) -> Any:
     """Run the survival benchmark on the current image and return a plot."""
     x, xa, eps = _unpack(state)
     encoders = {"vae": _vae()} if use_vae else {}
@@ -201,7 +220,8 @@ def do_survival(state, use_vae):
     return plot_survival(results, metric, title=f"{metric}: 1.0 = attack removed nothing")
 
 
-def do_edit(state, attack_name, prompt, strength, steps, seed):
+def do_edit(state: State, attack_name: str, prompt: str, strength: float,
+            steps: int, seed: int) -> tuple[Image.Image, Image.Image, pd.DataFrame]:
     """Edit the attacked original and protected image with SD img2img, side by side."""
     x, xa, _ = _unpack(state)
     tc, ta = ATTACKS[attack_name](x), ATTACKS[attack_name](xa)
@@ -212,8 +232,89 @@ def do_edit(state, attack_name, prompt, strength, steps, seed):
     return to_pil(out[0]), to_pil(out[1]), _df(rows)
 
 
-def _img(label):
+def _img(label: str) -> gr.Image:
     return gr.Image(type="pil", format="png", label=label, interactive=False)
+
+
+def _protect_row(state: gr.State) -> gr.Checkbox:
+    """The always-visible Protect controls; returns the "measure VAE shift" checkbox the tabs share."""
+    with gr.Row():
+        inp = gr.Image(type="pil", label="Input image")
+        prot = _img("Protected (8-bit PNG)")
+        delta = _img("Perturbation, stretched from [-eps, eps] to full range")
+    with gr.Row():
+        method = gr.Dropdown(list(PROTECTORS), value=next(iter(PROTECTORS)), label="Protector")
+        eps = gr.Slider(1, 16, value=float(CFG.get("synthid", {}).get("eps_255", CFG["eps_255"])), step=1,
+                        label="total eps (L-inf budget, /255)")
+        wm = gr.Slider(0, 6, value=float(CFG.get("synthid", {}).get("wm_strength_255", 3)), step=0.5,
+                       label="watermark share of eps (/255)")
+        use_codec = gr.Checkbox(True, label="codec_layer in the loop")
+    with gr.Row():
+        owner = gr.Textbox("demo", label="Owner (embedded as an error-corrected 32-bit ID)")
+        preset = gr.Dropdown(["fast", "pipeline", "codec_eot", "baseline"], value="fast", label="PGD preset")
+        use_vae = gr.Checkbox(False, label="Measure SD-VAE latent shift (downloads ~335 MB once)")
+    go = gr.Button("Protect", variant="primary")
+    with gr.Row():
+        table = gr.Dataframe(headers=["metric", "value"], label="Imperceptibility and file size", interactive=False)
+        file = gr.File(label="Download protected PNG")
+    go.click(do_protect, [inp, eps, method, use_codec, owner, wm, preset], [prot, delta, table, file, state])
+    return use_vae
+
+
+def _attack_tabs(state: gr.State, use_vae: gr.Checkbox) -> None:
+    with gr.Tab("Attack"):
+        attack = gr.Dropdown(list(ATTACKS), value="jpeg_q75", label="Attack (real codec / resize / purifier)")
+        a_go = gr.Button("Apply attack")
+        with gr.Row():
+            a_orig, a_prot = _img("Attacked original"), _img("Attacked protected")
+        a_table = gr.Dataframe(headers=["metric", "value"], label="Residual after the attack", interactive=False)
+        a_go.click(do_attack, [state, attack, use_vae], [a_orig, a_prot, a_table])
+    with gr.Tab("Survival curves"):
+        s_go = gr.Button("Run every attack on this image")
+        plot = gr.Plot(label="Survival curve")
+        s_go.click(do_survival, [state, use_vae], [plot])
+
+
+def _edit_tab(state: gr.State) -> None:
+    with gr.Tab("AI edit test (Stable Diffusion img2img)"):
+        gr.Markdown("Edits the original and the protected image with the same prompt and seed. "
+                    "Downloads Stable Diffusion 1.5 on first use (about 2 GB in fp16).")
+        with gr.Row():
+            e_attack = gr.Dropdown(list(ATTACKS), value="identity", label="Attack before editing")
+            prompt = gr.Textbox(CFG["eval"]["editor_prompt"], label="Prompt")
+        with gr.Row():
+            strength = gr.Slider(0.1, 0.9, value=float(CFG["eval"]["editor_strength"]), step=0.05, label="Strength")
+            steps = gr.Slider(10, 50, value=30, step=1, label="Steps")
+            seed = gr.Number(0, precision=0, label="Seed")
+        e_go = gr.Button("Edit both")
+        with gr.Row():
+            e_orig, e_prot = _img("Edit of original"), _img("Edit of protected")
+        e_table = gr.Dataframe(headers=["metric", "value"], label="How much the two edits differ", interactive=False)
+        e_go.click(do_edit, [state, e_attack, prompt, strength, steps, seed], [e_orig, e_prot, e_table])
+
+
+def _file_tabs() -> None:
+    with gr.Tab("Protect any file (image / video / voice)"):
+        gr.Markdown("Full pipeline: route by content, mask, disrupt, watermark, codec-aware write, "
+                    "self-verify, encrypted record. Video and audio need ffmpeg on PATH.")
+        with gr.Row():
+            f_in = gr.File(label="Image, video or audio file")
+            f_out = gr.File(label="Protected file")
+        with gr.Row():
+            f_owner = gr.Textbox("demo", label="Owner")
+            f_eps = gr.Slider(4, 16, value=10, step=1, label="total eps (/255)")
+            f_wm = gr.Slider(1, 6, value=3, step=0.5, label="watermark share (/255)")
+            f_dis = gr.Radio(["auto", "on", "off"], value="auto", label="AI-disruption layer")
+        f_go = gr.Button("Protect file", variant="primary")
+        f_rep = gr.JSON(label="Report")
+        f_go.click(do_protect_file, [f_in, f_owner, f_eps, f_wm, f_dis], [f_out, f_rep])
+    with gr.Tab("Verify ownership"):
+        gr.Markdown("Recovers the owner ID from a protected file, including re-encoded, resized, cropped "
+                    "or re-uploaded copies, and checks that a video's frames and audio carry the same ID.")
+        v_in = gr.File(label="Any image, video or audio file")
+        v_go = gr.Button("Verify")
+        v_rep = gr.JSON(label="Result")
+        v_go.click(do_verify, [v_in], [v_rep])
 
 
 def build_ui() -> gr.Blocks:
@@ -223,78 +324,14 @@ def build_ui() -> gr.Blocks:
                     "Protect an image, run real-world attacks on it, and check how much protection survives. "
                     + PROTECT_NOTE)
         state = gr.State(None)
-        with gr.Row():
-            inp = gr.Image(type="pil", label="Input image")
-            prot = _img("Protected (8-bit PNG)")
-            delta = _img("Perturbation, stretched from [-eps, eps] to full range")
-        with gr.Row():
-            method = gr.Dropdown(list(PROTECTORS), value=next(iter(PROTECTORS)), label="Protector")
-            eps = gr.Slider(1, 16, value=float(CFG.get("synthid", {}).get("eps_255", CFG["eps_255"])), step=1,
-                            label="total eps (L-inf budget, /255)")
-            wm = gr.Slider(0, 6, value=float(CFG.get("synthid", {}).get("wm_strength_255", 3)), step=0.5,
-                           label="watermark share of eps (/255)")
-            use_codec = gr.Checkbox(True, label="codec_layer in the loop")
-        with gr.Row():
-            owner = gr.Textbox("demo", label="Owner (embedded as an error-corrected 32-bit ID)")
-            preset = gr.Dropdown(["fast", "pipeline", "codec_eot", "baseline"], value="fast", label="PGD preset")
-            use_vae = gr.Checkbox(False, label="Measure SD-VAE latent shift (downloads ~335 MB once)")
-        go = gr.Button("Protect", variant="primary")
-        with gr.Row():
-            table = gr.Dataframe(headers=["metric", "value"], label="Imperceptibility and file size", interactive=False)
-            file = gr.File(label="Download protected PNG")
-        go.click(do_protect, [inp, eps, method, use_codec, owner, wm, preset], [prot, delta, table, file, state])
-
-        with gr.Tab("Attack"):
-            attack = gr.Dropdown(list(ATTACKS), value="jpeg_q75", label="Attack (real codec / resize / purifier)")
-            a_go = gr.Button("Apply attack")
-            with gr.Row():
-                a_orig, a_prot = _img("Attacked original"), _img("Attacked protected")
-            a_table = gr.Dataframe(headers=["metric", "value"], interactive=False)
-            a_go.click(do_attack, [state, attack, use_vae], [a_orig, a_prot, a_table])
-        with gr.Tab("Survival curves"):
-            s_go = gr.Button("Run every attack on this image")
-            plot = gr.Plot()
-            s_go.click(do_survival, [state, use_vae], [plot])
-        with gr.Tab("AI edit test (Stable Diffusion img2img)"):
-            gr.Markdown("Edits the original and the protected image with the same prompt and seed. "
-                        "Downloads Stable Diffusion 1.5 on first use (about 2 GB in fp16).")
-            with gr.Row():
-                e_attack = gr.Dropdown(list(ATTACKS), value="identity", label="Attack before editing")
-                prompt = gr.Textbox(CFG["eval"]["editor_prompt"], label="Prompt")
-            with gr.Row():
-                strength = gr.Slider(0.1, 0.9, value=float(CFG["eval"]["editor_strength"]), step=0.05, label="Strength")
-                steps = gr.Slider(10, 50, value=30, step=1, label="Steps")
-                seed = gr.Number(0, precision=0, label="Seed")
-            e_go = gr.Button("Edit both")
-            with gr.Row():
-                e_orig, e_prot = _img("Edit of original"), _img("Edit of protected")
-            e_table = gr.Dataframe(headers=["metric", "value"], interactive=False)
-            e_go.click(do_edit, [state, e_attack, prompt, strength, steps, seed], [e_orig, e_prot, e_table])
-        with gr.Tab("Protect any file (image / video / voice)"):
-            gr.Markdown("Full pipeline: route by content, mask, disrupt, watermark, codec-aware write, "
-                        "self-verify, encrypted record. Video and audio need ffmpeg on PATH.")
-            with gr.Row():
-                f_in = gr.File(label="Image, video or audio file")
-                f_out = gr.File(label="Protected file")
-            with gr.Row():
-                f_owner = gr.Textbox("demo", label="Owner")
-                f_eps = gr.Slider(4, 16, value=10, step=1, label="total eps (/255)")
-                f_wm = gr.Slider(1, 6, value=3, step=0.5, label="watermark share (/255)")
-                f_dis = gr.Radio(["auto", "on", "off"], value="auto", label="AI-disruption layer")
-            f_go = gr.Button("Protect file", variant="primary")
-            f_rep = gr.JSON(label="Report")
-            f_go.click(do_protect_file, [f_in, f_owner, f_eps, f_wm, f_dis], [f_out, f_rep])
-        with gr.Tab("Verify ownership"):
-            gr.Markdown("Recovers the owner ID from a protected file, including re-encoded, resized, cropped "
-                        "or re-uploaded copies, and checks that a video's frames and audio carry the same ID.")
-            v_in = gr.File(label="Any image, video or audio file")
-            v_go = gr.Button("Verify")
-            v_rep = gr.JSON(label="Result")
-            v_go.click(do_verify, [v_in], [v_rep])
+        use_vae = _protect_row(state)
+        _attack_tabs(state, use_vae)
+        _edit_tab(state)
+        _file_tabs()
     return ui
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     """Command-line entry point: parse options and serve the lab."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")

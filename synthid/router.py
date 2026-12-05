@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Tuple
 
 from PIL import Image
 
@@ -11,7 +10,7 @@ from . import media_io
 IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "BMP", "TIFF", "MPO"}
 
 
-def detect_modality(path) -> Tuple[str, str]:
+def detect_modality(path: str | Path) -> tuple[str, str]:
     """Return (modality, detail), modality in {"image", "video", "audio"}.
     Content is sniffed (magic bytes / stream probing); the extension is not trusted."""
     path = Path(path)
@@ -32,7 +31,7 @@ def detect_modality(path) -> Tuple[str, str]:
     meta = media_io.probe(path)
     streams = meta.get("streams", [])
 
-    def is_motion(s) -> bool:
+    def is_motion(s: dict) -> bool:
         if s.get("codec_type") != "video" or s.get("disposition", {}).get("attached_pic"):
             return False
         if s.get("codec_name") in ("mjpeg", "png", "bmp", "webp", "tiff"):   # still image codecs

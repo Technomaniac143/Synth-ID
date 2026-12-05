@@ -68,18 +68,22 @@ def test_audio_ring_keeps_last_window():
     assert r.seconds == 1.0
     r.push(np.full(int(1.5 * SR), 2, np.float32))
     w = r.window()
-    assert len(w) == 2 * SR and w[0] == 1 and w[-1] == 2
+    assert len(w) == 2 * SR
+    assert w[0] == 1
+    assert w[-1] == 2
     r.push(np.full(5 * SR, 3, np.float32))
     assert (r.window() == 3).all()
     r.clear()
-    assert r.filled == 0 and r.window().size == 0
+    assert r.filled == 0
+    assert r.window().size == 0
 
 
 def test_frame_queue_drops_old_and_drains():
     q = FrameQueue(maxlen=3)
     for i in range(5):
         q.push(i)
-    assert q.drain() == [2, 3, 4] and len(q) == 0
+    assert q.drain() == [2, 3, 4]
+    assert len(q) == 0
 
 
 # --- audio -----------------------------------------------------------------
@@ -94,12 +98,16 @@ def test_vad_skips_silence():
 
 def test_two_stage_gate_only_calls_accurate_when_suspicious():
     calls = []
-    acc = lambda x: calls.append(1) or 0.95  # noqa: E731
+    def acc(x):
+        return calls.append(1) or 0.95
     det = AudioDetector(fast=lambda x: 0.1, accurate=acc, sample_rate=SR, gate=0.4)
-    assert det.score(tone()) == {"p": 0.1, "stage": "fast"} and not calls
+    assert det.score(tone()) == {"p": 0.1, "stage": "fast"}
+    assert not calls
     det.fast = lambda x: 0.6
     r = det.score(tone())
-    assert r["stage"] == "accurate" and len(calls) == 1 and r["p"] == pytest.approx(0.3 * 0.6 + 0.7 * 0.95)
+    assert r["stage"] == "accurate"
+    assert len(calls) == 1
+    assert r["p"] == pytest.approx(0.3 * 0.6 + 0.7 * 0.95)
 
 
 def test_to_prob_handles_logits_probs_and_single_output():
@@ -123,7 +131,8 @@ def test_single_spike_does_not_alert():
 def test_sustained_fake_goes_red_then_recovers():
     f = Fuser()
     levels = [f.update(0.95, 0.95)[1] for _ in range(4)]
-    assert levels[-1] == "red" and "red" in levels[:3]
+    assert levels[-1] == "red"
+    assert "red" in levels[:3]
     levels = [f.update(0.05, 0.05)[1] for _ in range(8)]
     assert levels[-1] == "green"
 
@@ -131,7 +140,8 @@ def test_sustained_fake_goes_red_then_recovers():
 def test_one_strong_modality_still_raises_score():
     f = Fuser()
     assert f.combine(0.95, 0.05) > f.combine(0.5, 0.5) - 0.01
-    assert f.combine(None, None) is None and f.combine(0.8, None) == pytest.approx(0.8)
+    assert f.combine(None, None) is None
+    assert f.combine(0.8, None) == pytest.approx(0.8)
 
 
 # --- video -----------------------------------------------------------------
@@ -140,18 +150,22 @@ def test_tracker_keeps_ids_stable():
     tr = IouTracker()
     a = tr.update([(10, 10, 50, 50)], [0.2])
     b = tr.update([(12, 11, 50, 50)], [0.9])
-    assert a[0]["id"] == b[0]["id"] and 0.2 < b[0]["p"] < 0.9
+    assert a[0]["id"] == b[0]["id"]
+    assert 0.2 < b[0]["p"] < 0.9
     c = tr.update([(300, 300, 50, 50)], [0.5])
     assert c[0]["id"] != a[0]["id"]
 
 
 def test_occlusion_heatmap_finds_the_suspicious_region():
     # model "thinks" the face is fake because the top-left quadrant is bright
-    model = lambda crops: np.array([c[:32, :32].mean() / 255 for c in crops])  # noqa: E731
+    def model(crops):
+        return np.array([c[:32, :32].mean() / 255 for c in crops])
     crop = np.zeros((64, 64, 3), np.uint8)
     crop[:32, :32] = 255
     heat = np.array(occlusion_heatmap(model, crop, grid=2))
-    assert heat.shape == (2, 2) and heat[0, 0] == 1.0 and heat[1, 1] == 0.0
+    assert heat.shape == (2, 2)
+    assert heat[0, 0] == 1.0
+    assert heat[1, 1] == 0.0
 
 
 def test_video_detector_returns_normalised_boxes_and_heat_for_fakes():
@@ -161,13 +175,18 @@ def test_video_detector_returns_normalised_boxes_and_heat_for_fakes():
     faces = det.process(np.full((120, 160, 3), 100, np.uint8), IouTracker())
     assert len(faces) == 1
     x, y, w, h = faces[0]["box"]
-    assert 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1
+    assert 0 <= x < 1
+    assert 0 <= y < 1
+    assert 0 < w <= 1
+    assert 0 < h <= 1
     assert faces[0]["heat"] is not None
 
 
 def test_two_faces_of_different_sizes():
-    detector = lambda f: [(10, 10, 40, 40), (80, 20, 70, 90)]  # noqa: E731
-    model = lambda crops: np.array([0.2 if c.shape[0] < 60 else 0.9 for c in crops])  # noqa: E731
+    def detector(f):
+        return [(10, 10, 40, 40), (80, 20, 70, 90)]
+    def model(crops):
+        return np.array([0.2 if c.shape[0] < 60 else 0.9 for c in crops])
     faces = VideoDetector(model, detector, heatmap_grid=2).process(np.zeros((160, 200, 3), np.uint8), IouTracker())
     assert sorted(f["p"] for f in faces) == [0.2, 0.9]
 
@@ -184,9 +203,11 @@ def test_session_flags_a_mid_call_switch_within_three_seconds():
     first_red = next(i for i, e in enumerate(fake) if e["level"] == "red")
     assert first_red <= 1  # red by the 2nd second after the switch
     seg = fake[-1]["segments"][-1]
-    assert seg["level"] == "red" and seg["start"] >= 10
+    assert seg["level"] == "red"
+    assert seg["start"] >= 10
     ev = fake[-1]
-    assert ev["faces"] and ev["models"] == {"audio": True, "video": True}
+    assert ev["faces"]
+    assert ev["models"] == {"audio": True, "video": True}
     json.dumps(ev)  # event must be JSON-serialisable
 
 
@@ -198,7 +219,9 @@ def test_session_holds_no_media_after_tick_and_close():
     for p in s.timeline:  # timeline is numbers only
         assert set(p) == {"t", "audio_p", "video_p", "fused", "level"}
     s.close()
-    assert s.ring.filled == 0 and len(s.timeline) == 0 and not s.tracker.tracks
+    assert s.ring.filled == 0
+    assert len(s.timeline) == 0
+    assert not s.tracker.tracks
 
 
 def test_session_writes_nothing_to_disk(monkeypatch, tmp_path):
@@ -270,7 +293,8 @@ def test_onnx_face_model_runs_nhwc(tmp_path):
         [helper.make_tensor_value_info("p", TensorProto.FLOAT, ["N"])])
     _save(helper.make_model(g), tmp_path / "f.onnx")
     m = OnnxFaceModel(tmp_path / "f.onnx")
-    assert m.size == 128 and not m.nchw
+    assert m.size == 128
+    assert not m.nchw
     crops = np.stack([np.full((90, 90, 3), 51, np.uint8), np.full((90, 90, 3), 204, np.uint8)])
     assert m(crops) == pytest.approx([0.2, 0.8], abs=1e-3)
 
@@ -304,5 +328,6 @@ def test_websocket_round_trip():
             if event["audio_p"] is not None and event["faces"]:
                 break
         ws.send_text(json.dumps({"type": "stop"}))
-    assert event["type"] == "tick" and event["audio_p"] == pytest.approx(0.9)
+    assert event["type"] == "tick"
+    assert event["audio_p"] == pytest.approx(0.9)
     assert event["faces"][0]["p"] > 0.5

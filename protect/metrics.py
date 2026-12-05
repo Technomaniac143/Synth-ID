@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io as _io
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -23,7 +24,7 @@ def ssim(a: torch.Tensor, b: torch.Tensor, win: int = 11, sigma: float = 1.5) ->
     g = (g / g.sum())
     k = (g[:, None] * g[None, :]).expand(c, 1, win, win).contiguous()
 
-    def filt(t):
+    def filt(t: torch.Tensor) -> torch.Tensor:
         return F.conv2d(t, k, groups=c)
 
     c1, c2 = 0.01 ** 2, 0.03 ** 2
@@ -35,7 +36,7 @@ def ssim(a: torch.Tensor, b: torch.Tensor, win: int = 11, sigma: float = 1.5) ->
     return m.mean().item()
 
 
-_LPIPS = {}
+_LPIPS: dict[tuple[Any, ...], Any] = {}
 
 
 def lpips_dist(a: torch.Tensor, b: torch.Tensor, net: str = "alex") -> float | None:

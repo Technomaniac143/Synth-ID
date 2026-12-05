@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
@@ -9,7 +10,7 @@ import torch.nn.functional as F
 TARGET_KINDS = ("gray", "pattern", "noise")
 
 
-def make_target_image(kind: str, h: int, w: int, device="cpu", seed: int = 0) -> torch.Tensor:
+def make_target_image(kind: str, h: int, w: int, device: str | torch.device = "cpu", seed: int = 0) -> torch.Tensor:
     """Return a (1,3,h,w) target image in [0,1].
 
     gray    : flat 0.5 gray
@@ -36,6 +37,7 @@ def make_target_image(kind: str, h: int, w: int, device="cpu", seed: int = 0) ->
 
 
 @torch.no_grad()
-def make_target_latent(encoder, kind: str, h: int, w: int, device="cpu", seed: int = 0) -> torch.Tensor:
+def make_target_latent(encoder: Callable[[torch.Tensor], torch.Tensor], kind: str, h: int, w: int,
+                       device: str | torch.device = "cpu", seed: int = 0) -> torch.Tensor:
     """Encode the target image -> (1,C,h/8,w/8) latent."""
     return encoder(make_target_image(kind, h, w, device=device, seed=seed))

@@ -52,7 +52,9 @@ def img():
 def test_ensemble_moves_every_member(img):
     e = ens()
     out, info = protect(img, 8 / 255, encoder=e, iters=25, return_info=True)
-    assert (out - img).abs().max() <= 8 / 255 + 1e-6 and out.min() >= 0 and out.max() <= 1
+    assert (out - img).abs().max() <= 8 / 255 + 1e-6
+    assert out.min() >= 0
+    assert out.max() <= 1
     m = info["members"]
     for name in ("vae_a", "vae_b"):                     # target members: closer to the junk target
         assert all(p > 0 for p in m[name]["toward_target_pct"]), (name, m[name])
@@ -93,7 +95,8 @@ def test_cuda_ensemble(img):
     x = img.cuda()
     e = EncoderEnsemble([Member("a", ConvEnc(0), 1.0)])   # ConvEnc moves its weights to the input device
     out = protect(x, 8 / 255, encoder=e, iters=3, eot_samples=2)
-    assert out.is_cuda and (out - x).abs().max() <= 8 / 255 + 1e-6
+    assert out.is_cuda
+    assert (out - x).abs().max() <= 8 / 255 + 1e-6
 
 
 def test_from_spec_skips_members_that_fail_to_load():
@@ -102,8 +105,9 @@ def test_from_spec_skips_members_that_fail_to_load():
             raise OSError("offline")
         return ConvEnc(0)
     e = EncoderEnsemble.from_spec({"sd15_vae": 1.0, "sdxl_vae": 1.0}, loader=loader)
-    assert e.names == ["sd15_vae"] and "offline" in e.skipped["sdxl_vae"]
-    with pytest.raises(ValueError):
+    assert e.names == ["sd15_vae"]
+    assert "offline" in e.skipped["sdxl_vae"]
+    with pytest.raises(ValueError, match="at least one member"):
         EncoderEnsemble.from_spec({"sdxl_vae": 1.0}, loader=loader)
     with pytest.raises(KeyError):
         EncoderEnsemble.from_spec({"nope": 1.0}, loader=loader)

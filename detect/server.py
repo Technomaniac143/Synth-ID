@@ -21,14 +21,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from .config import load_config
 from .engine import Session, build_detectors
+
+if TYPE_CHECKING:
+    from .audio import AudioDetector
+    from .video import VideoDetector
 from .guard import AUDIO, FRAME, SECURITY_HEADERS, Message, is_stop, origin_allowed, parse_binary
 
 __all__ = ["AUDIO", "FRAME", "create_app", "main"]
@@ -51,7 +56,7 @@ def decode_jpeg(buf: bytes) -> np.ndarray | None:
 class _Call:
     """One connected call: the scoring session plus the lock and stop flag its tasks share."""
 
-    def __init__(self, socket: WebSocket, session: Session, tick_s: float):
+    def __init__(self, socket: WebSocket, session: Session, tick_s: float) -> None:
         self.socket = socket
         self.session = session
         self.tick_s = tick_s
@@ -109,24 +114,24 @@ def create_app(cfg: dict | None = None, detectors: Any = None) -> FastAPI:
     app = FastAPI(title="Synth-ID live detector", docs_url=None, redoc_url=None, openapi_url=None)
     state: dict = {"detectors": detectors, "sessions": 0}
 
-    def get_detectors():
+    def get_detectors() -> tuple[AudioDetector, VideoDetector]:
         if state["detectors"] is None:
             state["detectors"] = build_detectors(cfg)
         return state["detectors"]
 
     @app.middleware("http")
-    async def security_headers(request: Request, call_next):
+    async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
         return response
 
     @app.get("/health")
-    def health():
+    def health() -> dict[str, bool]:
         audio, video = get_detectors()
         return {"ok": True, "audio_model": audio.available, "video_model": video.available, "stores_media": False}
 
     @app.websocket("/ws")
-    async def ws(socket: WebSocket):
+    async def ws(socket: WebSocket) -> None:
         if not origin_allowed(socket.headers.get("origin"), allowed):
             log.warning("refused a WebSocket from a disallowed origin")
             await socket.close(code=POLICY_VIOLATION)

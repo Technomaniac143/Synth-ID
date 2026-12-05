@@ -2,8 +2,9 @@
 
     python demo/app.py [--port 7860] [--share] [--preset fast|pipeline]
 
-Photo and Video tabs run the full pipeline (synthid.protect_file): owner-ID watermark + AI
-disruption; video also carries the owner ID in its audio track. The Verify tab reads the owner
+Photo, Video and Voice tabs run the full pipeline (synthid.protect_file): owner-ID watermark + AI
+disruption (face/image editors for pictures, speaker encoders for voice when ``speechbrain`` is
+installed); video also carries the owner ID in its audio track. The Verify tab reads the owner
 back from any photo, video or audio file (synthid.verify_file). ``--preset`` picks the photo PGD
 preset (default ``fast``); video uses ``synthid.video_pgd_preset`` from configs/default.yaml.
 """
@@ -16,7 +17,9 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -24,11 +27,11 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # no telemetry: nothing leaves this machine
 
-import gradio as gr  # noqa: E402
+import gradio as gr
 
-from synthid import Settings, Vault, protect_file, verify_file  # noqa: E402
-from synthid.config import load  # noqa: E402
-from synthid.router import detect_modality  # noqa: E402
+from synthid import Settings, Vault, protect_file, verify_file
+from synthid.config import load
+from synthid.router import detect_modality
 
 log = logging.getLogger("synthid.demo")
 
@@ -37,7 +40,9 @@ STATE = {"preset": "fast"}
 MAX_UPLOAD = "500mb"
 """Largest file the UI accepts (a 1080p clip of a few minutes); larger uploads are refused."""
 _VAULT = {}
-KINDS = {"image": "photo", "video": "video", "audio": "audio file"}
+_WORK = tempfile.TemporaryDirectory(prefix="synthid_demo_")
+"""Every protected output lives under this folder; it is deleted when the app exits."""
+KINDS = {"image": "photo", "video": "video", "audio": "voice clip"}
 
 
 def _vault() -> Vault:
@@ -46,10 +51,10 @@ def _vault() -> Vault:
     return _VAULT["v"]
 
 
-def _modality(path) -> str | None:
+def _modality(path: str | Path) -> str | None:
     try:
         return detect_modality(path)[0]
-    except Exception:
+    except (OSError, ValueError, RuntimeError):  # unreadable, or not a format we route
         return None
 
 
@@ -57,19 +62,19 @@ def _elapsed(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{int(s // 60)}m {int(s % 60):02d}s"
 
 
-def _run(path, owner, expected: str, progress) -> tuple[str, str]:
+def _run(path: str | None, owner: str | None, expected: str, progress: gr.Progress) -> tuple[str, str]:
     """Protect one file of the ``expected`` modality; returns (output path, status line)."""
     if not path:
         raise gr.Error(f"Add a {KINDS[expected]} first.")
     src = Path(path)
     got = _modality(src)
     if got != expected:
-        hint = f" — use the {KINDS[got].split()[0].title()} tab" if got in ("image", "video") else ""
+        hint = f" — use the {KINDS[got].split()[0].title()} tab" if got in KINDS else ""
         raise gr.Error(f"That isn't a supported {KINDS[expected]}{hint}.")
 
     st = Settings.from_config(CFG, preset=STATE["preset"])
     progress(0, desc="Starting…")
-    work = Path(tempfile.mkdtemp(prefix="synthid_")) / src.name     # output keeps the user's file name
+    work = Path(tempfile.mkdtemp(dir=_WORK.name)) / src.name     # output keeps the user's file name
     shutil.copy(src, work)
     t0 = time.time()
     try:
@@ -88,22 +93,34 @@ def _run(path, owner, expected: str, progress) -> tuple[str, str]:
         status = "⚠ Protected, but the owner ID did not verify"
     elif expected == "video" and sv.get("binding") == "match":
         status = "✓ Protected · owner ID in frames + audio"
+    elif expected == "audio":
+        shield = ("voice-clone shield on" if rep.get("voice_disrupted")
+                  else "voice-clone shield off (pip install speechbrain to enable)")
+        status = f"✓ Protected · owner ID verified · {shield}"
     else:
         status = "✓ Protected · owner ID verified"
     return rep["output"], f"{status} · {_elapsed(time.time() - t0)}"
 
 
-def protect_photo(path, owner, progress=gr.Progress()):  # noqa: B008 - Gradio injects progress this way
+def protect_photo(path: str | None, owner: str | None,
+                  progress: gr.Progress = gr.Progress()) -> tuple[str, str]:  # noqa: B008 - Gradio injects progress this way
     """Protect a photo from the Photo tab."""
     return _run(path, owner, "image", progress)
 
 
-def protect_video(path, owner, progress=gr.Progress()):  # noqa: B008 - Gradio injects progress this way
+def protect_video(path: str | None, owner: str | None,
+                  progress: gr.Progress = gr.Progress()) -> tuple[str, str]:  # noqa: B008 - Gradio injects progress this way
     """Protect a video from the Video tab."""
     return _run(path, owner, "video", progress)
 
 
-def verify(path) -> str:
+def protect_voice(path: str | None, owner: str | None,
+                  progress: gr.Progress = gr.Progress()) -> tuple[str, str]:  # noqa: B008 - Gradio injects progress this way
+    """Protect a voice clip from the Voice tab."""
+    return _run(path, owner, "audio", progress)
+
+
+def verify(path: str | None) -> str:
     """Read the owner ID from any photo, video or audio file (Verify tab)."""
     if not path:
         raise gr.Error("Add a file to check.")
@@ -125,21 +142,28 @@ def verify(path) -> str:
         line += f" · ⚠ {binding}"
     if r.get("scheme") == "browser-demo":
         line += " · browser demo key (not proof of ownership)"
+    elif r.get("scheme") == "python" and r.get("owners"):
+        line += (" · exact file as protected" if r.get("exact_file_record")
+                 else " · changed since it was protected (edited or re-encoded)")
     return line
 
 
-def _protect_tab(kind: str, fn):
+def _protect_tab(kind: str, fn: Callable[..., Any]) -> None:
     big = dict(height=440)
     with gr.Row(equal_height=True):
         if kind == "image":
             inp = gr.Image(label="Original", type="filepath", image_mode=None, sources=["upload", "clipboard"], **big)
             out = gr.Image(label="Protected", type="filepath", interactive=False,
                            buttons=["download", "fullscreen"], **big)
-        else:
+        elif kind == "video":
             inp = gr.Video(label="Original", sources=["upload"], format=None, **big)
             out = gr.Video(label="Protected", format=None, interactive=False, buttons=["download"], **big)
+        else:
+            inp = gr.Audio(label="Original voice clip", type="filepath", sources=["upload", "microphone"])
+            out = gr.Audio(label="Protected voice clip", type="filepath", interactive=False, buttons=["download"])
     with gr.Row():
-        owner = gr.Textbox(show_label=False, placeholder="Owner name (optional)", scale=3, container=False)
+        owner = gr.Textbox(label="Owner name (optional)", show_label=False, placeholder="Owner name (optional)",
+                           scale=3, container=False)
         go = gr.Button("Protect", variant="primary", scale=1)
     status = gr.Markdown()
     go.click(fn, [inp, owner], [out, status])
@@ -147,7 +171,7 @@ def _protect_tab(kind: str, fn):
 
 
 def build_ui() -> gr.Blocks:
-    """Build the three-tab Gradio app: Photo, Video and Verify."""
+    """Build the Shield Studio app: Photo, Video, Voice and Verify tabs."""
     with gr.Blocks(title="Synth-ID Protect") as ui:
         gr.Markdown("## Synth-ID Protect")
         with gr.Tabs():
@@ -155,6 +179,8 @@ def build_ui() -> gr.Blocks:
                 _protect_tab("image", protect_photo)
             with gr.Tab("Video"):
                 _protect_tab("video", protect_video)
+            with gr.Tab("Voice"):
+                _protect_tab("audio", protect_voice)
             with gr.Tab("Verify"):
                 with gr.Row():
                     f = gr.File(label="Photo, video or audio", file_types=["image", "video", "audio"], scale=3)
@@ -166,7 +192,7 @@ def build_ui() -> gr.Blocks:
     return ui
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     """Command-line entry point: parse options and serve the app."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")

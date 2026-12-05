@@ -6,6 +6,8 @@
 
 Loads the checkpoint with weights_only=True (tensors and plain containers only, no code).
 """
+from __future__ import annotations
+
 import re
 import sys
 
@@ -16,18 +18,19 @@ from torch import nn
 
 class DeepFakeClassifier(nn.Module):
     """EfficientNet-B7 face classifier of the DFDC-winning solution, for ONNX export."""
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.encoder = timm.create_model("tf_efficientnet_b7_ns", pretrained=False)
         self.avg_pool = nn.AdaptiveAvgPool2d((1, 1))
         self.dropout = nn.Dropout(0.0)
         self.fc = nn.Linear(2560, 1)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Fake logit of (B, 3, H, W) normalised face crops."""
         return self.fc(self.dropout(self.avg_pool(self.encoder.forward_features(x)).flatten(1)))
 
 
-def main(src, dst):
+def main(src: str, dst: str) -> None:
     import numpy as np
 
     # the checkpoint stores a training metric as a numpy scalar: allow only these data types

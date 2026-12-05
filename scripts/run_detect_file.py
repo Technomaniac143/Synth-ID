@@ -15,13 +15,14 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from detect import Session, build_detectors, load_config  # noqa: E402
+from detect import Session, build_detectors, load_config
 
 
 def load_audio(path: str, sr: int) -> np.ndarray:
@@ -38,7 +39,7 @@ def load_audio(path: str, sr: int) -> np.ndarray:
     return np.frombuffer(out, dtype="<f4")
 
 
-def iter_frames(path: str, fps: float):
+def iter_frames(path: str, fps: float) -> Iterator[tuple[int, np.ndarray]]:
     """Yield (second_index, bgr) at roughly `fps` frames per second."""
     import cv2
 

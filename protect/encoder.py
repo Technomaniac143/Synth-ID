@@ -1,7 +1,7 @@
 """Stable Diffusion VAE encoder as a standalone, frozen, differentiable module."""
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -17,16 +17,18 @@ class VAEEncoder(nn.Module):
     Uses the latent distribution mean (not a sample) for a stable gradient.
     """
 
-    def __init__(self, vae: nn.Module):
+    def __init__(self, vae: nn.Module) -> None:
         super().__init__()
-        self.vae = vae
+        self.vae: Any = vae   # diffusers AutoencoderKL; typed loosely because diffusers is optional
         self.scaling_factor = float(getattr(vae.config, "scaling_factor", 0.18215))
 
     @property
     def dtype(self) -> torch.dtype:
+        """Parameter dtype of the wrapped VAE (fp16 on CUDA, fp32 on CPU)."""
         return next(self.vae.parameters()).dtype
 
     def forward(self, x01: torch.Tensor) -> torch.Tensor:
+        """Scaled latent mean of (B, 3, H, W) images in [0, 1]."""
         x = (x01 * 2.0 - 1.0).to(self.dtype)
         z = self.vae.encode(x).latent_dist.mean * self.scaling_factor
         return z.float()
@@ -38,12 +40,12 @@ class VAEEncoder(nn.Module):
         return ((x.float() + 1.0) / 2.0).clamp(0, 1)
 
 
-_CACHE: Dict[Tuple, VAEEncoder] = {}
+_CACHE: dict[tuple, VAEEncoder] = {}
 
 
 def load_vae_encoder(
     model_id: str = DEFAULT_MODEL_ID,
-    subfolder: Optional[str] = DEFAULT_SUBFOLDER,
+    subfolder: str | None = DEFAULT_SUBFOLDER,
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> VAEEncoder:

@@ -16,11 +16,11 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from protect.encoder import DEFAULT_MODEL_ID  # noqa: E402
-from protect.io import list_images, load_image, to_pil  # noqa: E402
+from protect.encoder import DEFAULT_MODEL_ID
+from protect.io import list_images, load_image, to_pil
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--orig", required=True)
     ap.add_argument("--prot", required=True, help="folder of protected PNGs (same stems as --orig)")

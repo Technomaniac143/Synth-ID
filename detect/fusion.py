@@ -27,7 +27,8 @@ class Fuser:
     _below: int = field(default=0, init=False)
 
     @classmethod
-    def from_config(cls, cfg: dict) -> "Fuser":
+    def from_config(cls, cfg: dict) -> Fuser:
+        """Build from the ``fusion:`` config block."""
         return cls(**{k: cfg[k] for k in
                       ("w_audio", "w_video", "alpha", "amber", "red", "hold_ticks", "clear_ticks")
                       if k in cfg})
@@ -43,6 +44,7 @@ class Fuser:
         return 0.5 * mean + 0.5 * max(p for p, _ in parts)
 
     def update(self, audio_p: float | None, video_p: float | None) -> tuple[float | None, str]:
+        """Fold one second's voice and face scores in; returns (smoothed score, level)."""
         raw = self.combine(audio_p, video_p)
         if raw is None:  # nothing to score this second (silence, no face): hold state
             return self.ema, self.level
@@ -73,5 +75,6 @@ class Fuser:
         return self.ema, self.level
 
     def reset(self) -> None:
+        """Forget the smoothing state and the current level."""
         self.ema, self.level, self._below = None, "green", 0
         self._above = {"amber": 0, "red": 0}

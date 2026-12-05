@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 import numpy as np
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 
 def to_prob(out: np.ndarray, fake_index: int = 1, activation: str = "auto") -> np.ndarray:
@@ -28,7 +34,7 @@ def to_prob(out: np.ndarray, fake_index: int = 1, activation: str = "auto") -> n
     return probs[:, fake_index]
 
 
-def make_session(path):
+def make_session(path: str | Path) -> ort.InferenceSession:
     """Create an ONNX Runtime session on the fastest available provider."""
     import onnxruntime as ort
 
